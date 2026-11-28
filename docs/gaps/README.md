@@ -22,6 +22,8 @@ the remaining future work is enumerated below.
 | [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0021](0021-corporate-action-rounding.md) | Fractional-share handling in split/bonus/demerger unspecified | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0022](0022-bounded-state-and-snapshots.md) | Unbounded per-process maps; no eviction or rollover | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
+| [0023](0023-sector-bounds-and-incremental-concentration-delta.md) | Missing `Constraint::GroupBounds` (sector/asset caps) and incremental concentration/Euler-risk delta | high | open | [0007](../plans/0007-portfolio-concentration-sector-bounds-and-cashflow-mpo.md) |
+| [0024](0024-cashflow-aware-discrete-mpo-and-xirr-metrics.md) | Closed-book MPO lacks periodic cash-flow (`SIP`) discrete allocation, duplicates `ordered_bounds`, and lacks `XIRR` | high | open | [0007](../plans/0007-portfolio-concentration-sector-bounds-and-cashflow-mpo.md) |
 
 ## Closed Gaps
 

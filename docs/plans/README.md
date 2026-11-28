@@ -17,8 +17,9 @@ every remaining roadmap item is now a numbered gap under
 ## Active Plans
 
 | # | Title | Target Scope | Status |
-|---|-------|--------------|--------|
+|---|-------|--------------|------|
 | [0006](0006-design-review-2026-11.md) | tantra-ledger design review (2026-11): OMS/journal correctness, idempotent fills & event-sourced persistence | `tantra-ledger-portfolio`, `-oms`, `-journal`, `tantra-ledger` facade | Proposed (2026-11-23) — gaps 0014–0022 |
+| [0007](0007-portfolio-concentration-sector-bounds-and-cashflow-mpo.md) | Portfolio Concentration Delta, `Constraint::GroupBounds`, Cash-Flow Discrete MPO & Exact-Decimal `XIRR` | `tantra-ledger-allocation`, `tantra-ledger-performance` | Proposed (2026-11-28) — gaps 0023–0024; root plan `0024` |
 
 ## Implemented Plans
 
