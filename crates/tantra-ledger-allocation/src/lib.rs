@@ -31,6 +31,13 @@
 //! the domain foundation for the future MCP gateway tool
 //! `tantra_multi_period_optimize`. See [`mpo`] for the algorithm.
 //!
+//! # Cash-flow multi-period allocation (plan 0007 / gap 0024)
+//!
+//! [`multi_period_cashflow_optimize`] plans a SIP-style accumulation: at each
+//! scheduled contribution it solves the objective, spends new money buy-only
+//! by target deficit (anti-accumulation), rounds to whole lots net of
+//! port-estimated fees and carries leftover cash forward. See [`cashflow_mpo`].
+//!
 //! # Zero-floats discipline
 //!
 //! All weights, bounds, returns, and covariance entries are exact
@@ -66,10 +73,15 @@ use thiserror::Error;
 
 pub use tantra_core::{InstrumentId, Money, Price, Quantity};
 
+pub mod cashflow_mpo;
 pub mod concentration;
 pub mod constraints;
 pub mod mpo;
 
+pub use cashflow_mpo::{
+    CashFlowMpoConfig, CashFlowMpoPeriod, CashFlowMpoPlan, CashFlowMpoStep, HeldBook, PlannedBuy,
+    multi_period_cashflow_optimize,
+};
 pub use concentration::{
     BookValuation, ConcentrationImpact, ConcentrationLimits, ConcentrationSnapshot, Covariance,
     InstrumentClassification, ProposedTrade, apply_trades, compute_concentration_snapshot,
