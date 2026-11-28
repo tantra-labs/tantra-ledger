@@ -22,6 +22,7 @@ the remaining future work is enumerated below.
 | [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0021](0021-corporate-action-rounding.md) | Fractional-share handling in split/bonus/demerger unspecified | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0022](0022-bounded-state-and-snapshots.md) | Unbounded per-process maps; no eviction or rollover | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
+| [0025](0025-concentration-signed-books.md) | `concentration` rejects short positions / negative cash (no signed, gross-exposure books) | medium | open | consumer: `tantra-runtime` plan 0014 A3b |
 
 ## Closed Gaps
 
