@@ -15,8 +15,9 @@
 //! # Phase 1–4 scope
 //!
 //! [`AllocationObjective::MeanVariance`] and [`AllocationObjective::RiskParity`]
-//! with simple per-instrument [`Constraint::WeightBounds`] only (no sector
-//! limits, no turnover penalty). Phases 2–4 (plan 0003) add the declared
+//! with per-instrument [`Constraint::WeightBounds`] and group (sector /
+//! underlying) [`Constraint::GroupBounds`] (plan 0007 / gap 0023; no turnover
+//! penalty in the single-period solve). Phases 2–4 (plan 0003) add the declared
 //! objectives: [`AllocationObjective::Hrp`] (hierarchical risk parity) and
 //! [`AllocationObjective::BlackLitterman`] (view-blended posterior), an exact
 //! box-constrained solve that replaces the Phase 1 clip-and-renormalize
@@ -49,17 +50,35 @@
 //! risk parity is a projected fixed point, and HRP projects its bisection
 //! weights. This replaces the Phase 1 clip-and-renormalize heuristic, which
 //! did not return the true constrained optimum for correlated universes.
+//!
+//! [`Constraint::GroupBounds`] are handled by [`project_group_box_simplex`],
+//! which intersects the bounded simplex with every group slab via Dykstra's
+//! alternating projections (result on the simplex exactly, groups within
+//! [`GROUP_TOLERANCE`]); with no groups it is bit-identical to
+//! [`project_box_simplex`].
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::MathematicalOps;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 pub use tantra_core::{InstrumentId, Money, Price, Quantity};
 
+pub mod concentration;
+pub mod constraints;
 pub mod mpo;
+
+pub use concentration::{
+    BookValuation, ConcentrationImpact, ConcentrationLimits, ConcentrationSnapshot, Covariance,
+    InstrumentClassification, ProposedTrade, apply_trades, compute_concentration_snapshot,
+    compute_impact_delta, euler_risk_shares,
+};
+pub use constraints::{
+    GROUP_TOLERANCE, GroupBound, PreparedConstraints, prepare_constraints,
+    project_group_box_simplex, satisfies,
+};
 
 pub use mpo::{MpoConfig, MpoResult, MpoStep, multi_period_optimize};
 
@@ -187,6 +206,18 @@ pub enum Constraint {
         /// Minimum weight (0 = long-only; negative allows a short).
         min: Decimal,
         /// Maximum weight.
+        max: Decimal,
+    },
+    /// Bound on the summed weight of a named instrument group (sector,
+    /// industry, asset class, underlying): `min ≤ Σ_{i∈members} w_i ≤ max`.
+    GroupBounds {
+        /// Group label.
+        group_name: String,
+        /// Member instruments (must all be in the universe; non-empty).
+        members: BTreeSet<InstrumentId>,
+        /// Minimum summed weight.
+        min: Decimal,
+        /// Maximum summed weight.
         max: Decimal,
     },
 }
@@ -534,8 +565,8 @@ pub fn allocate_discrete(
 /// Column-vector view of the optimization input.
 struct Input {
     instruments: Vec<InstrumentId>,
-    /// `(min, max)` weight bound per instrument (defaults `(0, 1)`).
-    bounds: Vec<(Decimal, Decimal)>,
+    /// Per-instrument box plus group bounds.
+    prepared: PreparedConstraints,
     /// Expected return per instrument.
     expected_returns: Vec<Decimal>,
     /// `n × n` covariance matrix.
@@ -551,46 +582,8 @@ fn prepare_input(
             "instrument universe is empty".into(),
         ));
     }
+    let prepared = prepare_constraints(constraints, &state.instruments)?;
     let n = state.instruments.len();
-
-    let mut min = vec![Decimal::ZERO; n];
-    let mut max = vec![Decimal::ONE; n];
-    for constraint in constraints {
-        let Constraint::WeightBounds {
-            instrument,
-            min: lo,
-            max: hi,
-        } = constraint;
-        let idx = state
-            .instruments
-            .iter()
-            .position(|id| id == instrument)
-            .ok_or_else(|| {
-                AllocationError::InvalidArgument(format!(
-                    "constraint references instrument {instrument} which is not in the universe"
-                ))
-            })?;
-        if lo > hi {
-            return Err(AllocationError::InfeasibleConstraints(format!(
-                "weight bounds for {instrument}: min {lo} > max {hi}"
-            )));
-        }
-        min[idx] = *lo;
-        max[idx] = *hi;
-    }
-
-    // Feasibility: the mandatory weight box must be able to contain a
-    // portfolio that sums to 1.
-    if min.iter().copied().sum::<Decimal>() > Decimal::ONE {
-        return Err(AllocationError::InfeasibleConstraints(
-            "sum of minimum weight bounds exceeds 1".into(),
-        ));
-    }
-    if max.iter().copied().sum::<Decimal>() < Decimal::ONE {
-        return Err(AllocationError::InfeasibleConstraints(
-            "sum of maximum weight bounds is below 1".into(),
-        ));
-    }
 
     let mut expected_returns = Vec::with_capacity(n);
     for instrument in &state.instruments {
@@ -622,7 +615,7 @@ fn prepare_input(
 
     Ok(Input {
         instruments: state.instruments.clone(),
-        bounds: min.into_iter().zip(max).collect(),
+        prepared,
         expected_returns,
         covariance,
     })
@@ -637,10 +630,22 @@ fn prepare_input(
 /// Deterministic: a fixed number of bisection iterations, so identical
 /// inputs give identical outputs.
 pub fn project_box_simplex(x: &[Decimal], bounds: &[(Decimal, Decimal)]) -> Vec<Decimal> {
+    water_fill(x, bounds, Decimal::ONE)
+}
+
+/// Water-fills `x` onto `{ w : 1ᵀw = target, min ≤ w ≤ max }` (the bounded
+/// simplex scaled to `target`). Requires `Σmin ≤ target ≤ Σmax`. Shared by
+/// [`project_box_simplex`] (`target = 1`) and the exact disjoint-group
+/// projection in [`constraints`].
+pub(crate) fn water_fill(
+    x: &[Decimal],
+    bounds: &[(Decimal, Decimal)],
+    target: Decimal,
+) -> Vec<Decimal> {
     debug_assert_eq!(x.len(), bounds.len());
     // Bracketing interval. At λ = minᵢ(xᵢ − maxᵢ) every term is at its upper
-    // bound (sum = Σmax ≥ 1); at λ = maxᵢ(xᵢ − minᵢ) every term is at its
-    // lower bound (sum = Σmin ≤ 1). The root is inside.
+    // bound (sum = Σmax ≥ target); at λ = maxᵢ(xᵢ − minᵢ) every term is at
+    // its lower bound (sum = Σmin ≤ target). The root is inside.
     let mut lo = Decimal::MAX;
     let mut hi = Decimal::NEGATIVE_ONE * Decimal::MAX;
     for (xi, (min, max)) in x.iter().zip(bounds) {
@@ -654,7 +659,7 @@ pub fn project_box_simplex(x: &[Decimal], bounds: &[(Decimal, Decimal)]) -> Vec<
         }
     }
     // 96 bisections drives the interval to ~0.5^96 ≈ 1.6e-29 (below the
-    // 28-digit decimal resolution); the returned sum is within EPS of 1.
+    // 28-digit decimal resolution); the returned sum is within EPS of target.
     for _ in 0..96 {
         let mid = (lo + hi) / Decimal::TWO;
         let sum: Decimal = x
@@ -662,8 +667,8 @@ pub fn project_box_simplex(x: &[Decimal], bounds: &[(Decimal, Decimal)]) -> Vec<
             .zip(bounds)
             .map(|(xi, (min, max))| clamp_weight(*xi - mid, *min, *max))
             .sum();
-        // Sum is non-increasing in the shift; root where sum crosses 1.
-        if sum > Decimal::ONE {
+        // Sum is non-increasing in the shift; root where sum crosses target.
+        if sum > target {
             lo = mid;
         } else {
             hi = mid;
@@ -675,7 +680,7 @@ pub fn project_box_simplex(x: &[Decimal], bounds: &[(Decimal, Decimal)]) -> Vec<
         .collect()
 }
 
-fn clamp_weight(x: Decimal, min: Decimal, max: Decimal) -> Decimal {
+pub(crate) fn clamp_weight(x: Decimal, min: Decimal, max: Decimal) -> Decimal {
     if x < min {
         min
     } else if x > max {
@@ -683,14 +688,6 @@ fn clamp_weight(x: Decimal, min: Decimal, max: Decimal) -> Decimal {
     } else {
         x
     }
-}
-
-/// True when every weight already lies inside its bounds (with `EPS` slack).
-fn within_bounds(weights: &[Decimal], bounds: &[(Decimal, Decimal)]) -> bool {
-    weights
-        .iter()
-        .zip(bounds)
-        .all(|(w, (min, max))| *w >= *min - EPS && *w <= *max + EPS)
 }
 
 // ---------------------------------------------------------------------------
@@ -730,8 +727,8 @@ fn mean_variance(
 
     // If the unconstrained tangency already respects every bound it is the
     // exact constrained optimum (the box is inactive) — return it directly.
-    if !within_bounds(&w, &input.bounds) {
-        w = max_sharpe_box(&input.covariance, &a, &input.bounds, &w)?;
+    if !satisfies(&w, &input.prepared, EPS) {
+        w = max_sharpe_box(&input.covariance, &a, &input.prepared, &w)?;
     }
     Ok(input.instruments.into_iter().zip(w).collect())
 }
@@ -747,11 +744,11 @@ fn mean_variance(
 fn max_sharpe_box(
     covariance: &[Vec<Decimal>],
     a: &[Decimal],
-    bounds: &[(Decimal, Decimal)],
+    prepared: &PreparedConstraints,
     start: &[Decimal],
 ) -> Result<Vec<Decimal>, AllocationError> {
     let n = start.len();
-    let mut w = project_box_simplex(start, bounds);
+    let mut w = project_group_box_simplex(start, prepared);
 
     for _ in 0..512 {
         let variance = quad_form(covariance, &w);
@@ -786,7 +783,7 @@ fn max_sharpe_box(
                 .zip(&direction)
                 .map(|(wi, di)| *wi + alpha * *di)
                 .collect();
-            let pc = project_box_simplex(&step, bounds);
+            let pc = project_group_box_simplex(&step, prepared);
             let pv = quad_form(covariance, &pc);
             if pv > Decimal::ZERO {
                 let pn = dot(a, &pc);
@@ -868,7 +865,7 @@ fn risk_parity(
             // Damped update with α = 0.5.
             next.push(w[i] + (target - w[i]) * Decimal::new(5, 1));
         }
-        next = project_box_simplex(&next, &input.bounds);
+        next = project_group_box_simplex(&next, &input.prepared);
 
         let mut max_delta = Decimal::ZERO;
         for (a, b) in w.iter().zip(&next) {
@@ -903,7 +900,7 @@ fn hrp(
     let n = input.instruments.len();
 
     if n == 1 {
-        let w = project_box_simplex(&[Decimal::ONE], &input.bounds);
+        let w = project_group_box_simplex(&[Decimal::ONE], &input.prepared);
         return Ok(input.instruments.into_iter().zip(w).collect());
     }
 
@@ -922,7 +919,7 @@ fn hrp(
     recursive_bisect(&input.covariance, &order, &mut weights, Decimal::ONE)?;
 
     // 5. Exact projection onto the bounded simplex (bounds handling).
-    let w = project_box_simplex(&weights, &input.bounds);
+    let w = project_group_box_simplex(&weights, &input.prepared);
     Ok(input.instruments.into_iter().zip(w).collect())
 }
 
@@ -1223,7 +1220,7 @@ fn black_litterman(
         return Err(AllocationError::SingularCovariance);
     }
     let mut w: Vec<Decimal> = w_raw.iter().map(|x| *x / sum).collect();
-    w = project_box_simplex(&w, &input.bounds);
+    w = project_group_box_simplex(&w, &input.prepared);
     Ok(input.instruments.into_iter().zip(w).collect())
 }
 

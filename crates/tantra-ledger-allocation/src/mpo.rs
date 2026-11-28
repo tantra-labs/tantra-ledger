@@ -14,12 +14,11 @@
 //!
 //! 1. **Validate**: at least one period is required
 //!    ([`AllocationError::InvalidArgument`] otherwise).
-//! 2. **Bounds**: build the ordered per-instrument `(min, max)` box exactly as
-//!    the single-period solver's (private) input preparation does — start
-//!    from `(0, 1)` per instrument, apply every
-//!    [`Constraint::WeightBounds`] by instrument index, and validate
-//!    `min ≤ max`, `Σmin ≤ 1`, `Σmax ≥ 1`, returning the identical
-//!    [`AllocationError`]s on violation.
+//! 2. **Constraints**: resolve the per-instrument box and any
+//!    [`Constraint::GroupBounds`] with the shared
+//!    [`crate::constraints::prepare_constraints`] (gap 0024 dedup — the same
+//!    derivation, validation and [`AllocationError`]s as the single-period
+//!    solver). Group bounds are honored by every projection below.
 //! 3. **Book**: `w_prev = project_box_simplex(current_weights)` — the held
 //!    book, projected onto the bounded simplex (missing instruments read as
 //!    zero weight).
@@ -47,7 +46,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     AllocationError, AllocationObjective, Constraint, InstrumentId, PortfolioState, optimize,
-    project_box_simplex,
+    prepare_constraints, project_group_box_simplex,
 };
 
 /// Multi-period rebalancing configuration (plan 0007 Track 4 Phase 11).
@@ -113,12 +112,12 @@ pub fn multi_period_optimize(
             "periods must be at least 1".into(),
         ));
     }
-    let bounds = ordered_bounds(constraints, state)?;
+    let prepared = prepare_constraints(constraints, &state.instruments)?;
 
     // The projected current book; `state.current_weights` may not itself be
     // feasible (missing instruments read as zero), so project it exactly once.
     let current_vec = weight_vector(state, &state.current_weights);
-    let mut w_prev = project_box_simplex(&current_vec, &bounds);
+    let mut w_prev = project_group_box_simplex(&current_vec, &prepared);
 
     let mut steps = Vec::with_capacity(config.periods);
     let mut total_transaction_cost = Decimal::ZERO;
@@ -143,7 +142,7 @@ pub fn multi_period_optimize(
                 .zip(&target_vec)
                 .map(|(p, tgt)| *p + alpha * (*tgt - *p))
                 .collect();
-            let candidate = project_box_simplex(&blend, &bounds);
+            let candidate = project_group_box_simplex(&blend, &prepared);
             let candidate_turnover = l1_distance(&candidate, &w_prev);
             match config.max_turnover_per_period {
                 Some(cap) if candidate_turnover > cap => {
@@ -185,56 +184,6 @@ pub fn multi_period_optimize(
         total_transaction_cost,
         total_turnover,
     })
-}
-
-/// Ordered `(min, max)` bounds per instrument, replicating the single-period
-/// solver's constraint derivation (its `prepare_input` is private to `lib.rs`).
-fn ordered_bounds(
-    constraints: &[Constraint],
-    state: &PortfolioState,
-) -> Result<Vec<(Decimal, Decimal)>, AllocationError> {
-    if state.instruments.is_empty() {
-        return Err(AllocationError::InvalidArgument(
-            "instrument universe is empty".into(),
-        ));
-    }
-    let n = state.instruments.len();
-    let mut min = vec![Decimal::ZERO; n];
-    let mut max = vec![Decimal::ONE; n];
-    for constraint in constraints {
-        let Constraint::WeightBounds {
-            instrument,
-            min: lo,
-            max: hi,
-        } = constraint;
-        let idx = state
-            .instruments
-            .iter()
-            .position(|id| id == instrument)
-            .ok_or_else(|| {
-                AllocationError::InvalidArgument(format!(
-                    "constraint references instrument {instrument} which is not in the universe"
-                ))
-            })?;
-        if lo > hi {
-            return Err(AllocationError::InfeasibleConstraints(format!(
-                "weight bounds for {instrument}: min {lo} > max {hi}"
-            )));
-        }
-        min[idx] = *lo;
-        max[idx] = *hi;
-    }
-    if min.iter().copied().sum::<Decimal>() > Decimal::ONE {
-        return Err(AllocationError::InfeasibleConstraints(
-            "sum of minimum weight bounds exceeds 1".into(),
-        ));
-    }
-    if max.iter().copied().sum::<Decimal>() < Decimal::ONE {
-        return Err(AllocationError::InfeasibleConstraints(
-            "sum of maximum weight bounds is below 1".into(),
-        ));
-    }
-    Ok(min.into_iter().zip(max).collect())
 }
 
 /// Per-instrument vector ordered by `state.instruments`; weights missing from
