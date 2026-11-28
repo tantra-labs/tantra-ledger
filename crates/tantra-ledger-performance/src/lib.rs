@@ -17,6 +17,10 @@
 //! (`tantra-ledger-oms`, `tantra-ledger-portfolio`, `tantra-ledger-journal`,
 //! `tantra-ledger-allocation`, `tantra-ledger-performance`).
 //!
+//! Also provides exact-`Decimal` money-weighted ([`xirr`](mod@xirr), ACT/365)
+//! and time-weighted (`twrr_series`) returns for evaluating gradual-capital
+//! plans such as a monthly SIP (plan 0007 / gap 0024).
+//!
 //! # Layering
 //!
 //! This crate is a **thin layer on top of `tantra-ledger-portfolio`**, not a
@@ -53,6 +57,10 @@ pub mod metrics;
 // Phase 3 — daily P&L calendar aggregation + account comparison.
 pub mod calendar;
 pub mod compare;
+// Plan 0007 / gap 0024 — money-weighted (XIRR) and time-weighted (TWRR) returns.
+pub mod xirr;
+
+pub use xirr::{ValuationPoint, XirrError, twrr_series, xirr, xnpv};
 
 // Re-export the canonical kernel vocabulary so downstream consumers import one
 // place.
