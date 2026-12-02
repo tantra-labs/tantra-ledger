@@ -598,6 +598,53 @@ impl OrderStateMachine {
         client_order_id: &ClientOrderId,
         now: DateTime<Utc>,
     ) -> Result<OrderAck, OrderError> {
+        self.terminate(client_order_id, OrderStatus::Cancelled, now)
+    }
+
+    /// Apply a broker / exchange rejection. Legal from `PendingNew` and `New`
+    /// only: a partially filled order cannot be rejected.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown,
+    /// [`OrderError::OrderNotActive`] when already terminal,
+    /// [`OrderError::BrokerError`] for an illegal transition.
+    pub fn reject_order(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        now: DateTime<Utc>,
+    ) -> Result<OrderAck, OrderError> {
+        self.terminate(client_order_id, OrderStatus::Rejected, now)
+    }
+
+    /// Apply a broker acknowledgement: `PendingNew -> New`. Any later state
+    /// (a fill can land before the ack) is left unchanged, so a late or
+    /// repeated ack is a no-op. Returns the state after the call.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown.
+    pub fn acknowledge_order(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        now: DateTime<Utc>,
+    ) -> Result<OrderStatus, OrderError> {
+        let entry = self
+            .orders
+            .get_mut(client_order_id)
+            .ok_or(OrderError::OrderNotFound(*client_order_id))?;
+        if entry.state == OrderStatus::PendingNew {
+            entry.state = OrderStatus::New;
+            entry.updated_at = now;
+        }
+        Ok(entry.state)
+    }
+
+    /// Move an active order into the terminal state `to`.
+    fn terminate(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        to: OrderStatus,
+        now: DateTime<Utc>,
+    ) -> Result<OrderAck, OrderError> {
         let entry = self
             .orders
             .get_mut(client_order_id)
@@ -609,15 +656,15 @@ impl OrderStateMachine {
             });
         }
         let from = entry.state;
-        OrderStateMachine::transition(from, OrderStatus::Cancelled).map_err(|_| {
-            OrderError::BrokerError(format!("illegal transition {from:?} -> Cancelled"))
+        OrderStateMachine::transition(from, to).map_err(|_| {
+            OrderError::BrokerError(format!("illegal transition {from:?} -> {to:?}"))
         })?;
-        entry.state = OrderStatus::Cancelled;
+        entry.state = to;
         entry.updated_at = now;
         Ok(OrderAck::new(
             entry.order_id.clone(),
             entry.client_order_uuid,
-            OrderStatus::Cancelled,
+            to,
             now,
         ))
     }
