@@ -226,7 +226,7 @@ fn test_submit_order_with_context_registers_on_pass() {
         .submit_order_with_context(&req, fixed_time(), &cfg, Some(&md), None)
         .expect("valid context submits");
     assert_eq!(ack.status, OrderStatus::PendingNew);
-    let cid = ClientOrderId::from_uuid(req.client_order_id);
+    let cid = req.client_order_id;
     assert_eq!(oms.get_state(&cid), Some(OrderStatus::PendingNew));
 }
 
@@ -251,12 +251,15 @@ fn test_snapshot_counters_are_maintained() {
     let cfg = config(None, None, None);
     oms.submit_order_with_context(&req, fixed_time(), &cfg, None, None)
         .expect("submit ok");
-    oms.process_fill(&fill_for(req.client_order_id, "f1", 10), fixed_time())
-        .expect("fill ok");
+    oms.process_fill(
+        &fill_for(req.client_order_id.as_uuid(), "f1", 10),
+        fixed_time(),
+    )
+    .expect("fill ok");
 
     // A cancelled order, registered directly.
     oms.register_request_ids(
-        ClientOrderId::new("clOrdX"),
+        ClientOrderId::from_uuid(fixed_uuid(14)),
         fixed_uuid(14),
         "OMS-14",
         OrderStatus::New,
@@ -264,7 +267,7 @@ fn test_snapshot_counters_are_maintained() {
         fixed_time(),
     )
     .expect("register ok");
-    oms.cancel_order(&ClientOrderId::new("clOrdX"), fixed_time())
+    oms.cancel_order(&ClientOrderId::from_uuid(fixed_uuid(14)), fixed_time())
         .expect("cancel ok");
 
     let snap = oms.snapshot();

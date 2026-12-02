@@ -220,7 +220,7 @@ impl BracketOrder {
             }
         }
 
-        let bracket_id = BracketId::from_client_order_id(entry.client_order_id);
+        let bracket_id = BracketId::from_client_order_id(entry.client_order_id.as_uuid());
         let remaining_targets = targets.clone();
         Ok(Self {
             bracket_id,

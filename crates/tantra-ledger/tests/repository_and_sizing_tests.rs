@@ -37,7 +37,7 @@ fn fixed_fill_time() -> DateTime<Utc> {
 #[test]
 fn test_order_repository_lifecycle() {
     let mut repo = InMemoryOrderRepository::new();
-    let client_id = ClientOrderId::new("ORD_TEST_001");
+    let client_id = ClientOrderId::from_uuid(uuid::Uuid::from_u128(1));
     let algo_1 = AlgoId::new("MOMENTUM_ALPHA");
     let algo_2 = AlgoId::new("MEAN_REVERSION");
     let account = AccountId::new("PROP_DESK_1");
@@ -45,7 +45,7 @@ fn test_order_repository_lifecycle() {
 
     let now = fixed_fill_time();
     let order = OrderRecord {
-        client_order_id: client_id.clone(),
+        client_order_id: client_id,
         broker_order_id: Some("BROKER_99182".to_string()),
         algo_id: Some(algo_1.clone()),
         account_id: account.clone(),

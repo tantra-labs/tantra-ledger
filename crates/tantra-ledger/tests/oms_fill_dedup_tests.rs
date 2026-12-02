@@ -23,7 +23,7 @@ fn oms_with_target(target: u64) -> (OrderStateMachine, ClientOrderId) {
     let mut oms = OrderStateMachine::new();
     let cid = ClientOrderId::from_uuid(uuid());
     oms.register_request_ids(
-        cid.clone(),
+        cid,
         uuid(),
         "OMS-77",
         OrderStatus::New,

@@ -267,8 +267,7 @@ impl OrderRepository for InMemoryOrderRepository {
     }
 
     fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError> {
-        self.orders
-            .insert(record.client_order_id.clone(), record.clone());
+        self.orders.insert(record.client_order_id, record.clone());
         Ok(())
     }
 

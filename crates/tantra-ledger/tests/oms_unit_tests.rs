@@ -132,11 +132,11 @@ fn test_submit_order_registers_pending_new() {
     assert_eq!(ack.status, OrderStatus::PendingNew);
     assert_eq!(ack.timestamp, fixed_time());
     assert_eq!(
-        oms.get_state(&ClientOrderId::from_uuid(request.client_order_id)),
+        oms.get_state(&request.client_order_id),
         Some(OrderStatus::PendingNew)
     );
     assert_eq!(
-        oms.get_target_quantity(&ClientOrderId::from_uuid(request.client_order_id)),
+        oms.get_target_quantity(&request.client_order_id),
         Some(Quantity::from_u64(10))
     );
 }
@@ -144,10 +144,10 @@ fn test_submit_order_registers_pending_new() {
 #[test]
 fn test_cancel_order() {
     let mut oms = OrderStateMachine::new();
-    let cid = ClientOrderId::new("ORDER_123");
+    let cid = ClientOrderId::from_uuid(fixed_uuid(6));
     let uuid = fixed_uuid(6);
     oms.register_request_ids(
-        cid.clone(),
+        cid,
         uuid,
         format!("OMS-{uuid}"),
         OrderStatus::PendingNew,
@@ -165,16 +165,16 @@ fn test_cancel_order() {
 #[test]
 fn test_cancel_unknown_order_not_found() {
     let mut oms = OrderStateMachine::new();
-    let result = oms.cancel_order(&ClientOrderId::new("ORDER_UNKNOWN"), fixed_time());
+    let result = oms.cancel_order(&ClientOrderId::from_uuid(fixed_uuid(90)), fixed_time());
     assert!(matches!(result, Err(OrderError::OrderNotFound(_))));
 }
 
 #[test]
 fn test_cancel_terminal_order_rejected() {
     let mut oms = OrderStateMachine::new();
-    let cid = ClientOrderId::new("ORDER_FILLED");
+    let cid = ClientOrderId::from_uuid(fixed_uuid(7));
     oms.register_request_ids(
-        cid.clone(),
+        cid,
         fixed_uuid(7),
         "OMS-7",
         OrderStatus::Filled,
@@ -285,7 +285,7 @@ fn test_order_state_machine_terminal_absorbing() {
 
     // Register cancelled and rejected orders and verify is_terminal.
     oms.register_request_ids(
-        ClientOrderId::new("clOrd2"),
+        ClientOrderId::from_uuid(fixed_uuid(8)),
         fixed_uuid(8),
         "OMS-8",
         OrderStatus::Cancelled,
@@ -293,10 +293,10 @@ fn test_order_state_machine_terminal_absorbing() {
         fixed_time(),
     )
     .expect("register ok");
-    assert!(oms.is_terminal(&ClientOrderId::new("clOrd2")));
+    assert!(oms.is_terminal(&ClientOrderId::from_uuid(fixed_uuid(8))));
 
     oms.register_request_ids(
-        ClientOrderId::new("clOrd3"),
+        ClientOrderId::from_uuid(fixed_uuid(9)),
         fixed_uuid(9),
         "OMS-9",
         OrderStatus::Rejected,
@@ -304,7 +304,7 @@ fn test_order_state_machine_terminal_absorbing() {
         fixed_time(),
     )
     .expect("register ok");
-    assert!(oms.is_terminal(&ClientOrderId::new("clOrd3")));
+    assert!(oms.is_terminal(&ClientOrderId::from_uuid(fixed_uuid(9))));
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn test_order_state_machine_cumulative_fill_bounded() {
     let mut oms = OrderStateMachine::new();
     let cid = ClientOrderId::from_uuid(fixed_uuid(10));
     oms.register_request_ids(
-        cid.clone(),
+        cid,
         fixed_uuid(10),
         "OMS-10",
         OrderStatus::PendingNew,
@@ -390,7 +390,7 @@ fn test_fill_reaching_target_marks_fully_filled() {
     let mut oms = OrderStateMachine::new();
     let cid = ClientOrderId::from_uuid(fixed_uuid(30));
     oms.register_request_ids(
-        cid.clone(),
+        cid,
         fixed_uuid(30),
         "OMS-30",
         OrderStatus::New,
@@ -418,7 +418,7 @@ fn test_fill_exceeds_target_is_rejected() {
     let mut oms = OrderStateMachine::new();
     let cid = ClientOrderId::from_uuid(fixed_uuid(31));
     oms.register_request_ids(
-        cid.clone(),
+        cid,
         fixed_uuid(31),
         "OMS-31",
         OrderStatus::New,
@@ -441,10 +441,13 @@ fn test_fill_after_cancel_is_rejected() {
     let mut oms = OrderStateMachine::new();
     let request = sample_request(fixed_uuid(32), 5);
     oms.submit_order(&request, fixed_time()).expect("submit ok");
-    let cid = ClientOrderId::from_uuid(request.client_order_id);
+    let cid = request.client_order_id;
     oms.cancel_order(&cid, later_time()).expect("cancel ok");
 
-    let result = oms.process_fill(&fill_for(request.client_order_id, "f6", 5), later_time());
+    let result = oms.process_fill(
+        &fill_for(request.client_order_id.as_uuid(), "f6", 5),
+        later_time(),
+    );
     assert!(matches!(
         result,
         Err(OrderError::OrderNotActive {
@@ -457,10 +460,10 @@ fn test_fill_after_cancel_is_rejected() {
 #[test]
 fn test_duplicate_registration_is_rejected() {
     let mut oms = OrderStateMachine::new();
-    let cid = ClientOrderId::new("clOrdDup");
+    let cid = ClientOrderId::from_uuid(fixed_uuid(33));
     for _ in 0..2 {
         let outcome = oms.register_request_ids(
-            cid.clone(),
+            cid,
             fixed_uuid(33),
             "OMS-33",
             OrderStatus::PendingNew,
@@ -482,7 +485,7 @@ fn test_duplicate_registration_is_rejected() {
 fn test_client_order_id_from_uuid_roundtrip() {
     let uuid = fixed_uuid(34);
     let cid = ClientOrderId::from_uuid(uuid);
-    assert_eq!(cid.as_str(), uuid.to_string());
+    assert_eq!(cid.to_string(), uuid.to_string());
     // The canonical constructor parses back only when the string really is a UUID.
-    assert!(Uuid::from_str(cid.as_str()).is_ok());
+    assert!(Uuid::from_str(&cid.to_string()).is_ok());
 }

@@ -454,7 +454,7 @@ impl OrderStateMachine {
     ) -> Result<(), TransitionError> {
         if self.orders.contains_key(client_order_id) {
             Err(TransitionError::DuplicateClientOrderId {
-                client_order_id: client_order_id.0.clone(),
+                client_order_id: client_order_id.to_string(),
             })
         } else {
             Ok(())
@@ -467,7 +467,7 @@ impl OrderStateMachine {
     /// [`TransitionError::DuplicateClientOrderId`] when the key already exists.
     pub fn register_order(&mut self, entry: OrderEntry) -> Result<(), TransitionError> {
         self.check_idempotency(&entry.client_order_id)?;
-        self.orders.insert(entry.client_order_id.clone(), entry);
+        self.orders.insert(entry.client_order_id, entry);
         Ok(())
     }
 
@@ -514,7 +514,7 @@ impl OrderStateMachine {
         now: DateTime<Utc>,
     ) -> Result<OrderAck, OrderError> {
         validate_order_request(request)?;
-        let client_order_uuid = request.client_order_id;
+        let client_order_uuid = request.client_order_id.as_uuid();
         let client_order_id = ClientOrderId::from_uuid(client_order_uuid);
         let order_id = platform_order_id(client_order_uuid);
         self.register_request_ids(
@@ -601,10 +601,10 @@ impl OrderStateMachine {
         let entry = self
             .orders
             .get_mut(client_order_id)
-            .ok_or_else(|| OrderError::OrderNotFound(client_order_id.clone()))?;
+            .ok_or(OrderError::OrderNotFound(*client_order_id))?;
         if entry.is_terminal() {
             return Err(OrderError::OrderNotActive {
-                order_id: client_order_id.clone(),
+                order_id: *client_order_id,
                 status: entry.state,
             });
         }
@@ -646,11 +646,11 @@ impl OrderStateMachine {
         fill: &FillReport,
         now: DateTime<Utc>,
     ) -> Result<FillOutcome, OrderError> {
-        let client_order_id = ClientOrderId::from_uuid(fill.client_order_id);
+        let client_order_id = fill.client_order_id;
         let entry = self
             .orders
             .get_mut(&client_order_id)
-            .ok_or_else(|| OrderError::OrderNotFound(client_order_id.clone()))?;
+            .ok_or(OrderError::OrderNotFound(client_order_id))?;
         if fill.fill_id.trim().is_empty() {
             return Err(OrderError::InvalidParameters);
         }
@@ -685,7 +685,7 @@ impl OrderStateMachine {
         }
 
         let accounting = || OrderError::FillAccounting {
-            order_id: client_order_id.clone(),
+            order_id: client_order_id,
         };
         let fill_price = fill.price.value();
         let new_avg = match entry.avg_fill_price {
@@ -959,7 +959,7 @@ pub fn submit_order(request: &OrderRequest, now: DateTime<Utc>) -> Result<OrderA
 /// request's correlation UUID and `now` is the caller-supplied timestamp.
 #[must_use]
 pub fn build_order_ack(request: &OrderRequest, now: DateTime<Utc>) -> OrderAck {
-    let client_order_uuid = request.client_order_id;
+    let client_order_uuid = request.client_order_id.as_uuid();
     OrderAck::new(
         platform_order_id(client_order_uuid),
         client_order_uuid,
