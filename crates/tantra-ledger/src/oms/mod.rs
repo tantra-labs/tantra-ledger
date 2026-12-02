@@ -27,7 +27,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tantra_core::{Money, OrderAck, OrderRequest, Quantity};
 use thiserror::Error;
 use uuid::Uuid;
@@ -52,6 +52,9 @@ pub use tantra_core::{
 /// Hard per-order quantity ceiling (pre-trade sanity limit, portfolio-agnostic).
 pub const MAX_QUANTITY_PER_ORDER: u64 = 1_000_000;
 
+/// Bound on distinct fills (exec ids) tracked per order for replay dedupe.
+pub const MAX_FILLS_PER_ORDER: usize = 4096;
+
 // ———————————————————————————————————————————————————————————————————
 // Errors
 // ———————————————————————————————————————————————————————————————————
@@ -59,6 +62,20 @@ pub const MAX_QUANTITY_PER_ORDER: u64 = 1_000_000;
 /// Comprehensive order-layer error enumeration.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum OrderError {
+    /// Order already tracks [`MAX_FILLS_PER_ORDER`] distinct fills.
+    #[error("order {order_id} exceeds the per-order fill limit of {limit}")]
+    TooManyFills {
+        /// Offending order.
+        order_id: ClientOrderId,
+        /// Configured limit.
+        limit: usize,
+    },
+    /// Fill accounting failed (fee currency mismatch, overflow, VWAP failure).
+    #[error("fill accounting failed for order {order_id}")]
+    FillAccounting {
+        /// Offending order.
+        order_id: ClientOrderId,
+    },
     /// Request quantity exceeds [`MAX_QUANTITY_PER_ORDER`].
     #[error("quantity {0} exceeds the per-order limit of {MAX_QUANTITY_PER_ORDER}")]
     QuantityExceedsLimit(Quantity),
@@ -219,8 +236,6 @@ pub struct OmsSnapshot {
     pub total_commission: Money,
     /// Statutory/other fees charged so far.
     pub total_fees: Money,
-    /// Realized PnL today.
-    pub today_pnl: Money,
     /// Open bracket-order aggregates (gap 0012), for the UI and chat tool
     /// surface. Empty when the OMS tracks no open brackets.
     #[serde(default)]
@@ -235,7 +250,6 @@ impl Default for OmsSnapshot {
             total_cancelled: 0,
             total_commission: Money::inr(Decimal::ZERO),
             total_fees: Money::inr(Decimal::ZERO),
-            today_pnl: Money::inr(Decimal::ZERO),
             open_brackets: Vec::new(),
         }
     }
@@ -283,6 +297,35 @@ pub struct OrderEntry {
     pub created_at: DateTime<Utc>,
     /// Last transition timestamp injected by the caller.
     pub updated_at: DateTime<Utc>,
+    /// Decimal volume-weighted average fill price (`None` until the first
+    /// fill); non-terminating quotients round at `rust_decimal`'s 28-digit
+    /// precision.
+    pub avg_fill_price: Option<Price>,
+    /// Cumulative total cost (fees incl. brokerage) of applied fills.
+    pub total_fees: Money,
+    /// Cumulative broker commission of applied fills.
+    pub total_commission: Money,
+    /// Fill ids (broker exec ids) already applied; bounded by
+    /// [`MAX_FILLS_PER_ORDER`]. An order that reaches the bound rejects further
+    /// fills with [`OrderError::TooManyFills`] and needs operator reconciliation.
+    pub exec_ids: BTreeSet<String>,
+}
+
+/// Result of [`OrderStateMachine::process_fill`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillOutcome {
+    /// The fill was new and has been applied.
+    Applied {
+        /// State after applying the fill.
+        state: OrderStatus,
+        /// True when the cumulative fill reached the target.
+        fully_filled: bool,
+    },
+    /// The fill id was already applied; nothing changed.
+    Duplicate {
+        /// Current state of the order.
+        state: OrderStatus,
+    },
 }
 
 impl OrderEntry {
@@ -305,6 +348,10 @@ impl OrderEntry {
             filled_quantity: Quantity::ZERO,
             created_at,
             updated_at: created_at,
+            avg_fill_price: None,
+            total_fees: Money::zero_inr(),
+            total_commission: Money::zero_inr(),
+            exec_ids: BTreeSet::new(),
         }
     }
 
@@ -336,8 +383,9 @@ impl OrderEntry {
 /// - Keys are canonical [`ClientOrderId`]s (idempotency guaranteed per order).
 /// - [`OrderStateMachine::process_fill`] transitions to `PartiallyFilled` while
 ///   cumulative fills remain below the target and to `Filled` once the target
-///   is reached; fills beyond the target are strictly rejected so the
-///   cumulative counter can never be double-counted.
+///   is reached; fills beyond the target are strictly rejected and replayed
+///   fills (same `fill_id`) are idempotent `Duplicate`s, so the cumulative
+///   counter can never be double-counted (gap 0017).
 /// - Terminal states are absorbing: no transition out is legal.
 #[derive(Debug, Clone)]
 pub struct OrderStateMachine {
@@ -512,8 +560,9 @@ impl OrderStateMachine {
     /// Point-in-time snapshot of the OMS counters, maintained from the live
     /// order book (gap 0011): `total_orders` / `total_filled` /
     /// `total_cancelled` are derived from the tracked entries. Commission,
-    /// fees and today's PnL are zero until a real charge/PnL feed exists — the
-    /// type is now consumed rather than dead code.
+    /// fees are summed from the per-order fill accounting (gap 0017); an entry
+    /// whose amount cannot be added (currency mismatch) is skipped. Realized
+    /// PnL is not tracked here: see `crate::portfolio`.
     #[must_use]
     pub fn snapshot(&self) -> OmsSnapshot {
         OmsSnapshot {
@@ -528,9 +577,12 @@ impl OrderStateMachine {
                 .values()
                 .filter(|o| o.state == OrderStatus::Cancelled)
                 .count() as u64,
-            total_commission: Money::inr(Decimal::ZERO),
-            total_fees: Money::inr(Decimal::ZERO),
-            today_pnl: Money::inr(Decimal::ZERO),
+            total_commission: self.orders.values().fold(Money::zero_inr(), |acc, o| {
+                acc.checked_add(o.total_commission).unwrap_or(acc)
+            }),
+            total_fees: self.orders.values().fold(Money::zero_inr(), |acc, o| {
+                acc.checked_add(o.total_fees).unwrap_or(acc)
+            }),
             open_brackets: Vec::new(),
         }
     }
@@ -570,47 +622,106 @@ impl OrderStateMachine {
         ))
     }
 
-    /// Process a fill event: reconcile against the target quantity, transition
-    /// the state, and return `(state, fully_filled)`.
+    /// Process a broker fill: reconcile against the target quantity, update
+    /// VWAP / fee accounting, and transition the state.
     ///
-    /// `fully_filled` is true exactly when the cumulative fill reaches the
-    /// confirmed target. Fills that would overshoot the target are rejected
-    /// (never silently saturated) so reconciliation stays auditable.
+    /// Idempotent by `(client_order_id, fill_id)`: replays of broker execution
+    /// reports after a reconnect return [`FillOutcome::Duplicate`] without
+    /// mutation (gap 0017). A replay is matched on `fill_id` alone, never on its
+    /// payload: broker streams derive ids from the cumulative filled quantity
+    /// (`"{order_id}:{cumulative}"`), so a stream rebuilt after a restart re-sends
+    /// the same id with the whole cumulative quantity, which must not be applied
+    /// again. The duplicate check runs before the terminal check,
+    /// so a replayed final fill on a `Filled` order is a `Duplicate`. Fills that
+    /// would overshoot the target are rejected. All accounting is computed
+    /// before any mutation (all-or-nothing).
     ///
     /// # Errors
     /// [`OrderError::OrderNotFound`], [`OrderError::OrderNotActive`],
-    /// [`OrderError::InvalidParameters`] (non-positive fill),
-    /// [`OrderError::FillExceedsTarget`].
+    /// [`OrderError::InvalidParameters`] (empty fill id / non-positive fill),
+    /// [`OrderError::FillExceedsTarget`], [`OrderError::TooManyFills`],
+    /// [`OrderError::FillAccounting`].
     pub fn process_fill(
         &mut self,
-        client_order_id: &ClientOrderId,
-        fill_quantity: Quantity,
+        fill: &FillReport,
         now: DateTime<Utc>,
-    ) -> Result<(OrderStatus, bool), OrderError> {
+    ) -> Result<FillOutcome, OrderError> {
+        let client_order_id = ClientOrderId::from_uuid(fill.client_order_id);
         let entry = self
             .orders
-            .get_mut(client_order_id)
+            .get_mut(&client_order_id)
             .ok_or_else(|| OrderError::OrderNotFound(client_order_id.clone()))?;
+        if fill.fill_id.trim().is_empty() {
+            return Err(OrderError::InvalidParameters);
+        }
+        if entry.exec_ids.contains(&fill.fill_id) {
+            return Ok(FillOutcome::Duplicate { state: entry.state });
+        }
         if entry.is_terminal() {
             return Err(OrderError::OrderNotActive {
-                order_id: client_order_id.clone(),
+                order_id: client_order_id,
                 status: entry.state,
             });
         }
-        if fill_quantity.value() <= Decimal::ZERO {
+        let fill_quantity = fill.quantity.value();
+        if fill_quantity <= Decimal::ZERO {
             return Err(OrderError::InvalidParameters);
         }
-        let projected = entry.filled_quantity.value() + fill_quantity.value();
+        let old_filled = entry.filled_quantity.value();
+        let projected = old_filled + fill_quantity;
         let target = entry.target_quantity.value();
         if projected > target {
             return Err(OrderError::FillExceedsTarget {
-                order_id: client_order_id.clone(),
+                order_id: client_order_id,
                 target: entry.target_quantity,
                 filled: Quantity::try_new(projected).expect("non-negative quantity"),
             });
         }
+        if entry.exec_ids.len() >= MAX_FILLS_PER_ORDER {
+            return Err(OrderError::TooManyFills {
+                order_id: client_order_id,
+                limit: MAX_FILLS_PER_ORDER,
+            });
+        }
 
-        entry.filled_quantity = Quantity::try_new(projected).expect("non-negative quantity");
+        let accounting = || OrderError::FillAccounting {
+            order_id: client_order_id.clone(),
+        };
+        let fill_price = fill.price.value();
+        let new_avg = match entry.avg_fill_price {
+            Some(old) if old_filled > Decimal::ZERO => {
+                let notional = old
+                    .value()
+                    .checked_mul(old_filled)
+                    .and_then(|n| {
+                        fill_price
+                            .checked_mul(fill_quantity)
+                            .and_then(|m| n.checked_add(m))
+                    })
+                    .ok_or_else(accounting)?;
+                notional.checked_div(projected).ok_or_else(accounting)?
+            }
+            _ => fill_price,
+        };
+        let new_avg = Price::try_new(new_avg).map_err(|_| accounting())?;
+        let new_fees = entry
+            .total_fees
+            .checked_add(fill.fee)
+            .map_err(|_| accounting())?;
+        let new_commission = match &fill.fee_breakdown {
+            Some(b) => entry
+                .total_commission
+                .checked_add(b.brokerage)
+                .map_err(|_| accounting())?,
+            None => entry.total_commission,
+        };
+        let new_qty = Quantity::try_new(projected).map_err(|_| accounting())?;
+
+        entry.filled_quantity = new_qty;
+        entry.avg_fill_price = Some(new_avg);
+        entry.total_fees = new_fees;
+        entry.total_commission = new_commission;
+        entry.exec_ids.insert(fill.fill_id.clone());
         entry.updated_at = now;
         let state = if projected >= target {
             OrderStatus::Filled
@@ -618,7 +729,16 @@ impl OrderStateMachine {
             OrderStatus::PartiallyFilled
         };
         entry.state = state;
-        Ok((state, state == OrderStatus::Filled))
+        Ok(FillOutcome::Applied {
+            state,
+            fully_filled: state == OrderStatus::Filled,
+        })
+    }
+
+    /// Borrow the tracked entry (VWAP, fees, applied exec ids) for an order.
+    #[must_use]
+    pub fn entry(&self, client_order_id: &ClientOrderId) -> Option<&OrderEntry> {
+        self.orders.get(client_order_id)
     }
 
     /// Get the current state of an order.

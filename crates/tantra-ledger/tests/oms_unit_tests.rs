@@ -13,7 +13,7 @@ use tantra_core::{
     Exchange, InstrumentId, Money, OrderRequest, OrderSide, OrderType, Price, Quantity, TimeInForce,
 };
 use tantra_ledger::oms::{
-    ClientOrderId, MAX_QUANTITY_PER_ORDER, OrderError, OrderStateMachine, OrderStatus,
+    ClientOrderId, FillOutcome, MAX_QUANTITY_PER_ORDER, OrderError, OrderStateMachine, OrderStatus,
     TransitionError, build_order_ack, submit_order, validate_fill_report, validate_order_params,
 };
 use uuid::Uuid;
@@ -28,6 +28,21 @@ fn later_time() -> DateTime<Utc> {
 
 fn fixed_uuid(n: u128) -> Uuid {
     Uuid::from_u128(0x2026_0000_0000_0000 + n)
+}
+
+fn fill_for(uuid: Uuid, fill_id: &str, qty: u64) -> tantra_core::FillReport {
+    tantra_core::FillReport::new(
+        fill_id,
+        "order-x",
+        uuid,
+        reliance(),
+        OrderSide::Buy,
+        Price::from_rupees("100").unwrap(),
+        Quantity::from_u64(qty),
+        "ALGO",
+        fixed_time(),
+        "acct-1",
+    )
 }
 
 fn reliance() -> InstrumentId {
@@ -295,7 +310,7 @@ fn test_order_state_machine_terminal_absorbing() {
 #[test]
 fn test_order_state_machine_cumulative_fill_bounded() {
     let mut oms = OrderStateMachine::new();
-    let cid = ClientOrderId::new("clOrd4");
+    let cid = ClientOrderId::from_uuid(fixed_uuid(10));
     oms.register_request_ids(
         cid.clone(),
         fixed_uuid(10),
@@ -307,15 +322,21 @@ fn test_order_state_machine_cumulative_fill_bounded() {
     .expect("register ok");
 
     // First fill: below target -> PartiallyFilled, cumulative reconciled.
-    let (state, fully_filled) = oms
-        .process_fill(&cid, Quantity::from_u64(5), later_time())
-        .expect("fill ok");
+    let FillOutcome::Applied {
+        state,
+        fully_filled,
+    } = oms
+        .process_fill(&fill_for(fixed_uuid(10), "f1", 5), later_time())
+        .expect("fill ok")
+    else {
+        panic!("expected Applied");
+    };
     assert!(!fully_filled);
     assert_eq!(state, OrderStatus::PartiallyFilled);
     assert_eq!(oms.get_cumulative_fill(&cid), Some(Quantity::from_u64(5)));
 
     // Additional fill: still below target -> stays PartiallyFilled.
-    let _ = oms.process_fill(&cid, Quantity::from_u64(3), later_time());
+    let _ = oms.process_fill(&fill_for(fixed_uuid(10), "f2", 3), later_time());
     // (state2 is PartiallyFilled since 8 < 10)
 
     // Fills beyond the target are strictly rejected, so the cumulative
@@ -328,7 +349,7 @@ fn test_order_state_machine_no_deadlock() {
     let mut oms = OrderStateMachine::new();
     for i in 0u128..3 {
         oms.register_request_ids(
-            ClientOrderId::new(format!("clOrd{i}")),
+            ClientOrderId::from_uuid(fixed_uuid(20 + i)),
             fixed_uuid(20 + i),
             format!("OMS-{i}"),
             OrderStatus::PendingNew,
@@ -340,9 +361,13 @@ fn test_order_state_machine_no_deadlock() {
 
     // Process a fill for each order; no panic, no deadlock.
     for cid in oms.all_order_ids() {
-        let (state, _) = oms
-            .process_fill(&cid, Quantity::from_u64(1), later_time())
+        let uuid = Uuid::parse_str(&cid.to_string()).expect("uuid-keyed");
+        let outcome = oms
+            .process_fill(&fill_for(uuid, "f3", 1), later_time())
             .expect("fill ok");
+        let FillOutcome::Applied { state, .. } = outcome else {
+            panic!("expected Applied");
+        };
         assert_eq!(
             state,
             OrderStatus::Filled,
@@ -363,7 +388,7 @@ fn test_order_state_machine_no_deadlock() {
 #[test]
 fn test_fill_reaching_target_marks_fully_filled() {
     let mut oms = OrderStateMachine::new();
-    let cid = ClientOrderId::new("clOrdTarget");
+    let cid = ClientOrderId::from_uuid(fixed_uuid(30));
     oms.register_request_ids(
         cid.clone(),
         fixed_uuid(30),
@@ -374,9 +399,15 @@ fn test_fill_reaching_target_marks_fully_filled() {
     )
     .expect("register ok");
 
-    let (state, fully_filled) = oms
-        .process_fill(&cid, Quantity::from_u64(5), later_time())
-        .expect("fill ok");
+    let FillOutcome::Applied {
+        state,
+        fully_filled,
+    } = oms
+        .process_fill(&fill_for(fixed_uuid(30), "f4", 5), later_time())
+        .expect("fill ok")
+    else {
+        panic!("expected Applied");
+    };
     assert_eq!(state, OrderStatus::Filled);
     assert!(fully_filled);
     assert!(oms.is_terminal(&cid));
@@ -385,7 +416,7 @@ fn test_fill_reaching_target_marks_fully_filled() {
 #[test]
 fn test_fill_exceeds_target_is_rejected() {
     let mut oms = OrderStateMachine::new();
-    let cid = ClientOrderId::new("clOrdOver");
+    let cid = ClientOrderId::from_uuid(fixed_uuid(31));
     oms.register_request_ids(
         cid.clone(),
         fixed_uuid(31),
@@ -396,7 +427,7 @@ fn test_fill_exceeds_target_is_rejected() {
     )
     .expect("register ok");
 
-    let result = oms.process_fill(&cid, Quantity::from_u64(6), later_time());
+    let result = oms.process_fill(&fill_for(fixed_uuid(31), "f5", 6), later_time());
     assert!(matches!(
         result,
         Err(OrderError::FillExceedsTarget { target, .. }) if target == Quantity::from_u64(5)
@@ -413,7 +444,7 @@ fn test_fill_after_cancel_is_rejected() {
     let cid = ClientOrderId::from_uuid(request.client_order_id);
     oms.cancel_order(&cid, later_time()).expect("cancel ok");
 
-    let result = oms.process_fill(&cid, Quantity::from_u64(5), later_time());
+    let result = oms.process_fill(&fill_for(request.client_order_id, "f6", 5), later_time());
     assert!(matches!(
         result,
         Err(OrderError::OrderNotActive {

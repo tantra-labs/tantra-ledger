@@ -29,6 +29,21 @@ fn fixed_uuid(n: u128) -> Uuid {
     Uuid::from_u128(0x2026_0000_0000_0000 + n)
 }
 
+fn fill_for(uuid: Uuid, fill_id: &str, qty: u64) -> tantra_core::FillReport {
+    tantra_core::FillReport::new(
+        fill_id,
+        "order-x",
+        uuid,
+        reliance(),
+        OrderSide::Buy,
+        Price::from_rupees("100").unwrap(),
+        Quantity::from_u64(qty),
+        "ALGO",
+        fixed_time(),
+        "acct-1",
+    )
+}
+
 fn reliance() -> InstrumentId {
     InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap()
 }
@@ -236,8 +251,7 @@ fn test_snapshot_counters_are_maintained() {
     let cfg = config(None, None, None);
     oms.submit_order_with_context(&req, fixed_time(), &cfg, None, None)
         .expect("submit ok");
-    let cid = ClientOrderId::from_uuid(req.client_order_id);
-    oms.process_fill(&cid, Quantity::from_u64(10), fixed_time())
+    oms.process_fill(&fill_for(req.client_order_id, "f1", 10), fixed_time())
         .expect("fill ok");
 
     // A cancelled order, registered directly.
@@ -259,5 +273,4 @@ fn test_snapshot_counters_are_maintained() {
     assert_eq!(snap.total_cancelled, 1);
     assert_eq!(snap.total_commission.amount(), Decimal::ZERO);
     assert_eq!(snap.total_fees.amount(), Decimal::ZERO);
-    assert_eq!(snap.today_pnl.amount(), Decimal::ZERO);
 }
