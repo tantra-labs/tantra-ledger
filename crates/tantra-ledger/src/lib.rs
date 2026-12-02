@@ -1,11 +1,15 @@
 //! # व्यापार・खातावही وأदार tantra-ledger
 //!
-//! Pure Domain Heart of the Tantra quantitative trading ecosystem: the
-//! domain contract facade. Subsystems: order management system
-//! ([`oms`]), FIFO tax-lot portfolio engine ([`portfolio`]), double-entry
-//! general ledger ([`journal`]), pure domain repository traits
-//! ([`repository`]), and the dynamic position sizing service hook
-//! ([`sizing`]).
+//! Pure Domain Heart of the Tantra quantitative trading ecosystem (Tier 1B).
+//! Subsystems:
+//! - [`oms`]: synchronous order management state machine, bracket orders, and trade manager
+//! - [`portfolio`]: FIFO tax-lot portfolio valuation and T+1 settlement
+//! - [`journal`] (also re-exported as [`ledger`]): double-entry general ledger and canonical
+//!   `Decimal` Indian statutory tax & segment fee tables
+//! - [`allocation`]: mean-variance, risk-parity, HRP, Black-Litterman, and multi-period optimizers
+//! - [`performance`]: trade annotations, performance metrics, edge score, XIRR/TWRR, and calendars
+//! - [`repository`]: pure domain repository traits and in-memory reference implementations
+//! - [`sizing`]: dynamic risk-budgeted position sizing service hook
 //!
 //! Architectural invariants (Tier 1B, ADR 0032):
 //! - Pure zero-I/O: no sockets, no filesystem I/O, no database drivers.
@@ -14,25 +18,16 @@
 //!   the domain never mints a timestamp or a UUID.
 //! - Strict Dependency Inversion: the domain layer owns repository traits;
 //!   infrastructure implements them.
-//!
-//! # Migration notes (Tier 1B, `honba-kokoro` → `tantra-ledger`)
-//!
-//! - The former local duplicate identifiers (`AccountCode`, `AccountId`,
-//!   `AlgoId`, `ClientOrderId`, `TransactionId`, `FillReport`, `TaxLot`,
-//!   `MatchedLot`) were deleted: ids and fill reports come from the shared
-//!   kernel [`tantra_core`], chart-of-accounts codes come from the
-//!   [`journal`], tax-lot vocabulary comes from [`portfolio`]. This crate
-//!   now owns only its genuine projections (`OrderRecord`, `AccountRecord`,
-//!   `PositionRecord`, posting shapes) and the in-memory reference
-//!   repositories.
 
-pub use tantra_ledger_journal as journal;
-pub use tantra_ledger_journal as ledger;
-pub use tantra_ledger_oms as oms;
-pub use tantra_ledger_portfolio as portfolio;
-
+pub mod allocation;
+pub mod journal;
+pub mod oms;
+pub mod performance;
+pub mod portfolio;
 pub mod repository;
 pub mod sizing;
+
+pub use journal as ledger;
 
 pub use repository::{
     AccountCode, AccountRecord, AccountRepository, DomainError, InMemoryAccountRepository,
@@ -43,7 +38,7 @@ pub use repository::{
 pub use sizing::{Portfolio, evaluate_risk_budget};
 
 // Canonical vocabulary, re-exported so downstream gates import only this crate.
+pub use journal::Transaction as LedgerTransaction;
+pub use journal::{DoubleEntryLedger, LedgerError};
+pub use portfolio::{MatchedLot, TaxLot};
 pub use tantra_core::{AccountId, AlgoId, ClientOrderId, FillReport, TransactionId};
-pub use tantra_ledger_journal::Transaction as LedgerTransaction;
-pub use tantra_ledger_journal::{DoubleEntryLedger, LedgerError};
-pub use tantra_ledger_portfolio::{MatchedLot, TaxLot};

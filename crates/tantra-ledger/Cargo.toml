@@ -3,14 +3,30 @@ name = "tantra-ledger"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Facade of the tantra-ledger domain heart: repository traits, portfolio sizing hooks, and subsystem re-exports"
+description = "Pure domain heart of Tantra: OMS state machine, FIFO portfolio valuation, double-entry ledger, Indian statutory tax tables, allocation, performance, and repository traits"
 
 [dependencies]
 tantra-core = { workspace = true }
-tantra-ledger-journal = { workspace = true }
-tantra-ledger-oms = { workspace = true }
-tantra-ledger-portfolio = { workspace = true }
 chrono = { workspace = true }
 rust_decimal = { workspace = true }
+schemars = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+divan = { workspace = true }
+proptest = { workspace = true }
+rust_decimal_macros = { workspace = true }
+
+[[bench]]
+name = "golden_tests"
+path = "benches/golden_tests.rs"
+harness = false
+
+[[bench]]
+name = "portfolio_benchmarks"
+path = "benches/portfolio_benchmarks.rs"
+harness = false

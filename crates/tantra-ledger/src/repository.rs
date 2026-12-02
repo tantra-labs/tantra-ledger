@@ -6,10 +6,10 @@
 //!   `ClientOrderId`, `TransactionId`) and [`FillReport`] are no longer
 //!   duplicated here — they are the canonical [`tantra_core`] types.
 //! - [`AccountCode`] and the chart of accounts live in
-//!   [`tantra_ledger_journal`]; this module re-exports it.
+//!   [`crate::journal`]; this module re-exports it.
 //! - [`TaxLot`], [`MatchedLot`] and [`LotFill`] live in
-//!   [`tantra_ledger_portfolio`]; the matching logic is delegated to the
-//!   [`tantra_ledger_portfolio::AccountState`] aggregate instead of being
+//!   [`crate::portfolio`]; the matching logic is delegated to the
+//!   [`crate::portfolio::AccountState`] aggregate instead of being
 //!   re-implemented in the repository.
 //!
 //! The in-memory implementations are the reference mocks for pure domain
@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::portfolio::{AccountState, LotFill, MatchedLot, TaxLot};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -25,12 +26,11 @@ use tantra_core::{
     AccountId, AlgoId, ClientOrderId, Currency, FillReport, InstrumentId, Money, OrderSide,
     OrderStatus, OrderType, PositionSide, Price, Quantity, TimeInForce, TransactionId,
 };
-use tantra_ledger_portfolio::{AccountState, LotFill, MatchedLot, TaxLot};
 use thiserror::Error;
 
 /// Canonical ledger account code in the Chart of Accounts (owned by the
 /// journal crate; re-exported here as part of the domain vocabulary).
-pub use tantra_ledger_journal::AccountCode;
+pub use crate::journal::AccountCode;
 
 // ——————————————————————————————————————————————————————————————————————————
 // Domain Error

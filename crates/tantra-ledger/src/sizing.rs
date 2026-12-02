@@ -2,17 +2,17 @@
 //!
 //! Ported verbatim from `honba-kokoro/src/sizing.rs` (migration guide Fix 5)
 //! onto the canonical [`tantra_core::sizing::RiskBudget`] and the canonical
-//! [`tantra_ledger_portfolio::PortfolioState`]:
+//! [`crate::portfolio::PortfolioState`]:
 //! evaluates instantaneous free equity, gross leverage ceilings, and
 //! single-scrip concentration limits to compute deterministic, risk-budgeted
 //! position constraints.
 
 use std::ops::Deref;
 
+use crate::portfolio::PortfolioState;
 use rust_decimal::Decimal;
 use tantra_core::sizing::RiskBudget;
 use tantra_core::{Money, Quantity};
-use tantra_ledger_portfolio::PortfolioState;
 
 /// Rich Domain Aggregate representing a risk-governed portfolio.
 #[derive(Debug, Clone)]
