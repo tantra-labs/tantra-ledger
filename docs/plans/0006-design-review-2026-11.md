@@ -16,7 +16,7 @@ This plan makes the aggregates own their invariants (Phase A/B), then introduces
 | ~~0014~~ | ~~Corporate actions not scoped to an instrument, non-idempotent~~ | design-flaw | ~~critical~~ ✅ closed 2026-11-25 ([`closed-gaps`](../gaps/README.md#closed-gaps)) |
 | [0015](../gaps/0015-apply-fill-ignores-side.md) | `apply_fill` ignores fill side | design-flaw | high |
 | [0016](../gaps/0016-oms-typestate-transitions.md) | OMS lifecycle runtime-checked only | design-flaw | high |
-| [0017](../gaps/0017-fill-dedup-exec-id.md) | No exec-id dedupe on fills | design-flaw | high |
+| 0017 | No exec-id dedupe on fills | design-flaw | high — **closed 2026-12-02** (`8e7c7c9`) |
 | [0018](../gaps/0018-journal-invariants-and-chart-of-accounts.md) | Journal invariants and chart of accounts | design-flaw | high |
 | [0019](../gaps/0019-event-log-and-snapshots.md) | No event log / snapshots; state not serializable | deployment | high |
 | [0020](../gaps/0020-tax-lot-classification-and-dates.md) | Lot product classification and IST dates | design-flaw | medium |

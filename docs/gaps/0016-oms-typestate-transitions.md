@@ -26,5 +26,5 @@ Cancel-vs-fill races cannot be represented: a cancel sent while a fill is in fli
 
 ## Related
 
-- [0017](0017-fill-dedup-exec-id.md) (`process_fill` signature change), [0019](0019-event-log-and-snapshots.md) (`OrderEvent` is the same event type).
+- 0017 (closed `8e7c7c9`: `process_fill(&FillReport)`), [0019](0019-event-log-and-snapshots.md) (`OrderEvent` is the same event type).
 - Closed gap 0011 (OMS context wiring) and closed gap 0012 (bracket lifecycle) touch the same crate.

@@ -26,4 +26,4 @@ A long-running algo grows without bound (`.agents/rules/scalability-and-concurre
 
 ## Related
 
-- [0019](0019-event-log-and-snapshots.md) (archived entries flow to the event log), [0017](0017-fill-dedup-exec-id.md) (bounded per-order exec-id sets); root gap 0020 (day rollover).
+- [0019](0019-event-log-and-snapshots.md) (archived entries flow to the event log), 0017 (closed `8e7c7c9`: bounded per-order exec-id sets); root gap 0020 (day rollover).
