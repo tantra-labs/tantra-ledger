@@ -23,6 +23,7 @@ the remaining future work is enumerated below.
 | [0022](0022-bounded-state-and-snapshots.md) | Unbounded per-process maps; no eviction or rollover | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0025](0025-concentration-signed-books.md) | `concentration` rejects short positions / negative cash (no signed, gross-exposure books) | medium | open | consumer: `tantra-runtime` plan 0014 A3b |
 | [0026](0026-cashflow-mpo-serde-contract.md) | Cash-flow MPO inputs/plan (`HeldBook`, `CashFlowMpoStep`, `CashFlowMpoConfig`, `CashFlowMpoPlan`) have no serde/`JsonSchema` contract; blocks the Python binding | medium | open | consumer: `tantra-ffi` plan 0006 / gap 0012 |
+| [0027](0027-full-pool-rebalance-and-unaffordable-pruning.md) | Discrete full-pool sells-before-buys equal-weight rebalancer, `--ignore-unaffordable` first-SIP pruning, partial-listing tolerance, and greedy residual sweep missing alongside buy-only `cashflow_mpo` | medium | open | consumers: `tantra-runtime` 0056, `tantra-ui` 0015, `tantra-ui-web` 0093 |
 
 ## Closed Gaps
 
