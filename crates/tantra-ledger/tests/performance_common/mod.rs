@@ -47,7 +47,7 @@ pub fn matched_lot(
     let q = Quantity::from_u64(qty);
     let realized = Money::inr((exit_p.value() - entry_p.value()) * q.value());
     MatchedLot {
-        lot_id: lot_id.to_string(),
+        lot_id: lot_id.into(),
         matched_quantity: q,
         entry_price: entry_p,
         exit_price: exit_p,

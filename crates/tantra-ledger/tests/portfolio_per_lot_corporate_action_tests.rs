@@ -32,7 +32,7 @@ fn acme() -> InstrumentId {
 
 fn lot(id: &str, qty: u64, price: &str) -> TaxLot {
     TaxLot {
-        lot_id: id.to_string(),
+        lot_id: id.into(),
         account_id: AccountId::new("acct1"),
         instrument: reliance(),
         side: PositionSide::Long,
@@ -135,7 +135,7 @@ fn test_demerger_splits_each_lot_basis_and_creates_new_lot() {
     .expect("new lot created");
 
     assert_eq!(new.instrument, acme());
-    assert_eq!(new.lot_id, format!("L1:DM:{action_id}"));
+    assert_eq!(new.lot_id.as_str(), format!("L1:DM:{action_id}").as_str());
     assert_eq!(new.quantity, Quantity::from_u64(100));
     assert_eq!(new.remaining_quantity, Quantity::from_u64(100));
     // 1000 * 0.40 / 1 = 400
@@ -209,7 +209,7 @@ fn test_account_per_lot_split_then_fifo_match_uses_adjusted_basis() {
     };
     let matched = acc.match_lots(&fill);
     assert_eq!(matched.len(), 1);
-    assert_eq!(matched[0].lot_id, "L1");
+    assert_eq!(matched[0].lot_id.as_str(), "L1");
     assert_eq!(matched[0].matched_quantity, Quantity::from_u64(150));
     assert_eq!(matched[0].realized_pnl.amount(), Decimal::from(15_000));
     assert_eq!(acc.lots[0].remaining_quantity, Quantity::from_u64(50));

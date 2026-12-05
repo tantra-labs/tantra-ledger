@@ -104,7 +104,7 @@ fn test_position_repository_fifo_tax_lot_matching() {
 
     // Lot 1: 50 shares @ ₹3,000 on 2025-01-10 (406 days before the fill → Long-Term)
     let lot_1 = TaxLot {
-        lot_id: "LOT_001".to_string(),
+        lot_id: "LOT_001".into(),
         account_id: account.clone(),
         instrument: instrument.clone(),
         side: PositionSide::Long,
@@ -117,7 +117,7 @@ fn test_position_repository_fifo_tax_lot_matching() {
 
     // Lot 2: 50 shares @ ₹3,200 on 2025-06-15 (250 days before the fill → Short-Term)
     let lot_2 = TaxLot {
-        lot_id: "LOT_002".to_string(),
+        lot_id: "LOT_002".into(),
         account_id: account.clone(),
         instrument: instrument.clone(),
         side: PositionSide::Long,
@@ -161,7 +161,7 @@ fn test_position_repository_fifo_tax_lot_matching() {
     assert_eq!(matched.len(), 2);
 
     // First matched lot (LOT_001)
-    assert_eq!(matched[0].lot_id, "LOT_001");
+    assert_eq!(matched[0].lot_id.as_str(), "LOT_001");
     assert_eq!(matched[0].matched_quantity, Quantity::from_u64(50));
     assert_eq!(
         matched[0].entry_price,
@@ -171,7 +171,7 @@ fn test_position_repository_fifo_tax_lot_matching() {
     assert!(matched[0].is_long_term);
 
     // Second matched lot (LOT_002)
-    assert_eq!(matched[1].lot_id, "LOT_002");
+    assert_eq!(matched[1].lot_id.as_str(), "LOT_002");
     assert_eq!(matched[1].matched_quantity, Quantity::from_u64(20));
     assert_eq!(
         matched[1].entry_price,

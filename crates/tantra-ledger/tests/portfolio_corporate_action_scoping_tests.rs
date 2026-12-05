@@ -41,7 +41,7 @@ fn make_lot(
     entry_date: NaiveDate,
 ) -> TaxLot {
     TaxLot {
-        lot_id: id.to_string(),
+        lot_id: id.into(),
         account_id: AccountId::new("acct1"),
         instrument,
         side: PositionSide::Long,
@@ -331,8 +331,8 @@ fn test_double_demerger_produces_distinct_lot_ids() {
         .find(|l| l.instrument == beta())
         .expect("beta demerger lot");
 
-    assert_eq!(dm1_lot.lot_id, format!("L1:DM:{id1}"));
-    assert_eq!(dm2_lot.lot_id, format!("L1:DM:{id2}"));
+    assert_eq!(dm1_lot.lot_id.as_str(), format!("L1:DM:{id1}").as_str());
+    assert_eq!(dm2_lot.lot_id.as_str(), format!("L1:DM:{id2}").as_str());
     assert_ne!(dm1_lot.lot_id, dm2_lot.lot_id);
 
     // L1: 1000 * 0.80 = 800 after dm1, then 800 * 0.75 = 600 after dm2.

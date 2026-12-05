@@ -447,7 +447,7 @@ pub struct HeldPosition {
     pub quantity: Quantity,
     pub entry_price: Price,
     /// FIFO lot tracking: entry lot IDs for realized PnL computation
-    pub entry_lot_ids: Vec<String>,
+    pub entry_lot_ids: Vec<tantra_core::LotId>,
     /// Entry date for T+1 settlement and tax holding-period tracking
     pub entry_date: NaiveDate,
     /// Realized PnL accumulated for this position (INR).
@@ -468,7 +468,7 @@ const DEFAULT_ENTRY_DATE: &str = "2026-01-01";
 /// facade repository's former private copy: the *one* shared definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaxLot {
-    pub lot_id: String,
+    pub lot_id: tantra_core::LotId,
     pub account_id: tantra_core::AccountId,
     pub instrument: InstrumentId,
     pub side: PositionSide,
@@ -489,7 +489,7 @@ impl TaxLot {
 /// Realized gain/loss details for a matched tax lot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchedLot {
-    pub lot_id: String,
+    pub lot_id: tantra_core::LotId,
     pub matched_quantity: Quantity,
     pub entry_price: Price,
     pub exit_price: Price,
@@ -780,7 +780,7 @@ pub fn adjust_for_demerger(
         entry_lot_ids: pos
             .entry_lot_ids
             .iter()
-            .map(|id| format!("{id}:DM:{action_id}"))
+            .map(|id| tantra_core::LotId::new(format!("{id}:DM:{action_id}")))
             .collect(),
         entry_date: pos.entry_date,
         realized_pnl: Money::inr(Decimal::ZERO),
@@ -853,7 +853,7 @@ pub fn adjust_lot_for_demerger(
         return None;
     }
     Some(TaxLot {
-        lot_id: format!("{}:DM:{action_id}", lot.lot_id),
+        lot_id: tantra_core::LotId::new(format!("{}:DM:{action_id}", lot.lot_id)),
         account_id: lot.account_id.clone(),
         instrument: new_instrument,
         side: lot.side,

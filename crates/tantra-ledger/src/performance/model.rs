@@ -189,7 +189,7 @@ impl ClosedTrade {
         annotation: TradeAnnotation,
     ) -> Self {
         Self {
-            trade_id: lot.lot_id.clone(),
+            trade_id: lot.lot_id.to_string(),
             instrument,
             side,
             quantity: lot.matched_quantity,
