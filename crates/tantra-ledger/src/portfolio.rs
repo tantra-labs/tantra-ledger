@@ -1044,6 +1044,17 @@ impl PortfolioState {
     }
 }
 
+/// Errors from [`AccountState::apply_order_fill`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AccountFillError {
+    /// The fee currency differs from the account cash currency.
+    #[error("currency mismatch: account cash is {cash}, fee is {fee}")]
+    CurrencyMismatch { cash: String, fee: String },
+    /// A derived price or quantity violated a value-object invariant.
+    #[error("invalid fill arithmetic: {0}")]
+    InvalidValue(String),
+}
+
 /// Per-account aggregate state: cash, held positions, the canonical FIFO
 /// tax-lot book, and the set of applied corporate actions.
 #[derive(Debug, Clone)]
@@ -1064,6 +1075,131 @@ impl AccountState {
             lots: Vec::new(),
             applied_corporate_actions: BTreeSet::new(),
         }
+    }
+
+    /// Signed net quantity held in `instrument`: Long = +qty, Short = -qty,
+    /// absent = 0.
+    pub fn net_quantity(&self, instrument: &InstrumentId) -> Decimal {
+        self.positions
+            .iter()
+            .find(|p| &p.instrument == instrument)
+            .map_or(Decimal::ZERO, |p| match p.side {
+                PositionSide::Long => p.quantity.value(),
+                PositionSide::Short => -p.quantity.value(),
+            })
+    }
+
+    /// Apply one order fill to cash and to the position-level book, with
+    /// signed-net-quantity semantics. Returns the realized PnL of this fill
+    /// (fees are cash-only, never part of PnL).
+    ///
+    /// Buy: `cash -= qty*price + fee`; Sell: `cash += qty*price - fee` (cash
+    /// may go negative; no balance check). Same-direction fills re-average the
+    /// entry price; opposite fills realize PnL on the closed quantity, and any
+    /// excess flips the position at the fill price. A fully closed position is
+    /// kept with zero quantity. `timestamp` is injected by the caller.
+    ///
+    /// Position-level only: no [`TaxLot`]s are created or consumed; lot
+    /// tracking via [`AccountState::record_lot`] / [`AccountState::match_lots`]
+    /// remains the caller's choice. On error the state is left untouched.
+    pub fn apply_order_fill(
+        &mut self,
+        instrument: &InstrumentId,
+        side: OrderSide,
+        quantity: Quantity,
+        price: Price,
+        fee: Money,
+        timestamp: DateTime<Utc>,
+    ) -> Result<Money, AccountFillError> {
+        if fee.currency() != self.cash.currency() {
+            return Err(AccountFillError::CurrencyMismatch {
+                cash: format!("{:?}", self.cash.currency()),
+                fee: format!("{:?}", fee.currency()),
+            });
+        }
+        let invalid = |what: &str| AccountFillError::InvalidValue(what.to_string());
+        let q = quantity.value();
+        let px = price.value();
+        let notional = q * px;
+        let is_buy = matches!(side, OrderSide::Buy);
+
+        // Compute the new position state first so errors leave state untouched.
+        let idx = self
+            .positions
+            .iter()
+            .position(|p| &p.instrument == instrument);
+        let fill_side = if is_buy {
+            PositionSide::Long
+        } else {
+            PositionSide::Short
+        };
+        let (mut new_side, mut new_qty, mut new_entry, mut pnl) = match idx {
+            Some(i) => {
+                let p = &self.positions[i];
+                (
+                    p.side,
+                    p.quantity.value(),
+                    p.entry_price.value(),
+                    Decimal::ZERO,
+                )
+            }
+            None => (fill_side, Decimal::ZERO, px, Decimal::ZERO),
+        };
+        if new_qty.is_zero() {
+            new_side = fill_side;
+            new_qty = q;
+            new_entry = px;
+        } else if new_side == fill_side {
+            let total = new_qty + q;
+            new_entry = (new_entry * new_qty + px * q) / total;
+            new_qty = total;
+        } else {
+            let closed = new_qty.min(q);
+            pnl = match new_side {
+                PositionSide::Long => (px - new_entry) * closed,
+                PositionSide::Short => (new_entry - px) * closed,
+            };
+            if q > new_qty {
+                new_side = fill_side;
+                new_qty = q - new_qty;
+                new_entry = px;
+            } else {
+                new_qty -= closed;
+            }
+        }
+        let quantity_after =
+            Quantity::try_new(new_qty).map_err(|_| invalid("position quantity"))?;
+        let entry_after = Price::try_new(new_entry).map_err(|_| invalid("entry price"))?;
+
+        self.cash = Money::new(
+            if is_buy {
+                self.cash.amount() - notional - fee.amount()
+            } else {
+                self.cash.amount() + notional - fee.amount()
+            },
+            self.cash.currency(),
+        );
+        let pnl_money = Money::new(pnl, self.cash.currency());
+        match idx {
+            Some(i) => {
+                let p = &mut self.positions[i];
+                p.side = new_side;
+                p.quantity = quantity_after;
+                p.entry_price = entry_after;
+                p.realized_pnl =
+                    Money::new(p.realized_pnl.amount() + pnl, p.realized_pnl.currency());
+                p.updated_at = timestamp;
+            }
+            None => {
+                let mut p =
+                    HeldPosition::new(instrument.clone(), new_side, quantity_after, entry_after)
+                        .with_entry_date(timestamp.date_naive())
+                        .with_updated_at(timestamp);
+                p.realized_pnl = Money::new(pnl, self.cash.currency());
+                self.positions.push(p);
+            }
+        }
+        Ok(pnl_money)
     }
 
     /// Record a tax lot into the aggregate: append it to the lot book and
