@@ -1117,22 +1117,62 @@ impl AccountState {
                 fee: format!("{:?}", fee.currency()),
             });
         }
+        let plan = self.plan_position_fill(instrument, side, quantity, price)?;
+        let notional = quantity.value() * price.value();
+        self.cash = Money::new(
+            if matches!(side, OrderSide::Buy) {
+                self.cash.amount() - notional - fee.amount()
+            } else {
+                self.cash.amount() + notional - fee.amount()
+            },
+            self.cash.currency(),
+        );
+        Ok(self.commit_position_fill(instrument, plan, timestamp))
+    }
+
+    /// Apply one fill to the position-level book only: `cash` is never
+    /// touched and no fee is involved. Returns the realized PnL of this fill
+    /// in the account currency.
+    ///
+    /// Semantics match [`AccountState::apply_order_fill`]'s position half:
+    /// same-direction fills re-average the entry price, opposite fills realize
+    /// PnL on the closed quantity and any excess flips the position at the
+    /// fill price; a fully closed position is kept with zero quantity.
+    ///
+    /// Intended for callers (e.g. the backtester) that run their own cash and
+    /// settlement accounting. On error the state is left untouched.
+    pub fn apply_position_fill(
+        &mut self,
+        instrument: &InstrumentId,
+        side: OrderSide,
+        quantity: Quantity,
+        price: Price,
+        timestamp: DateTime<Utc>,
+    ) -> Result<Money, AccountFillError> {
+        let plan = self.plan_position_fill(instrument, side, quantity, price)?;
+        Ok(self.commit_position_fill(instrument, plan, timestamp))
+    }
+
+    /// Compute (without mutating) the position state after a fill.
+    fn plan_position_fill(
+        &self,
+        instrument: &InstrumentId,
+        side: OrderSide,
+        quantity: Quantity,
+        price: Price,
+    ) -> Result<PositionFillPlan, AccountFillError> {
         let invalid = |what: &str| AccountFillError::InvalidValue(what.to_string());
         let q = quantity.value();
         let px = price.value();
-        let notional = q * px;
-        let is_buy = matches!(side, OrderSide::Buy);
-
-        // Compute the new position state first so errors leave state untouched.
-        let idx = self
-            .positions
-            .iter()
-            .position(|p| &p.instrument == instrument);
-        let fill_side = if is_buy {
+        let fill_side = if matches!(side, OrderSide::Buy) {
             PositionSide::Long
         } else {
             PositionSide::Short
         };
+        let idx = self
+            .positions
+            .iter()
+            .position(|p| &p.instrument == instrument);
         let (mut new_side, mut new_qty, mut new_entry, mut pnl) = match idx {
             Some(i) => {
                 let p = &self.positions[i];
@@ -1167,39 +1207,45 @@ impl AccountState {
                 new_qty -= closed;
             }
         }
-        let quantity_after =
-            Quantity::try_new(new_qty).map_err(|_| invalid("position quantity"))?;
-        let entry_after = Price::try_new(new_entry).map_err(|_| invalid("entry price"))?;
+        Ok(PositionFillPlan {
+            idx,
+            side: new_side,
+            quantity: Quantity::try_new(new_qty).map_err(|_| invalid("position quantity"))?,
+            entry: Price::try_new(new_entry).map_err(|_| invalid("entry price"))?,
+            pnl,
+        })
+    }
 
-        self.cash = Money::new(
-            if is_buy {
-                self.cash.amount() - notional - fee.amount()
-            } else {
-                self.cash.amount() + notional - fee.amount()
-            },
-            self.cash.currency(),
-        );
-        let pnl_money = Money::new(pnl, self.cash.currency());
-        match idx {
+    /// Apply a validated [`PositionFillPlan`]; infallible.
+    fn commit_position_fill(
+        &mut self,
+        instrument: &InstrumentId,
+        plan: PositionFillPlan,
+        timestamp: DateTime<Utc>,
+    ) -> Money {
+        let currency = self.cash.currency();
+        match plan.idx {
             Some(i) => {
                 let p = &mut self.positions[i];
-                p.side = new_side;
-                p.quantity = quantity_after;
-                p.entry_price = entry_after;
-                p.realized_pnl =
-                    Money::new(p.realized_pnl.amount() + pnl, p.realized_pnl.currency());
+                p.side = plan.side;
+                p.quantity = plan.quantity;
+                p.entry_price = plan.entry;
+                p.realized_pnl = Money::new(
+                    p.realized_pnl.amount() + plan.pnl,
+                    p.realized_pnl.currency(),
+                );
                 p.updated_at = timestamp;
             }
             None => {
                 let mut p =
-                    HeldPosition::new(instrument.clone(), new_side, quantity_after, entry_after)
+                    HeldPosition::new(instrument.clone(), plan.side, plan.quantity, plan.entry)
                         .with_entry_date(timestamp.date_naive())
                         .with_updated_at(timestamp);
-                p.realized_pnl = Money::new(pnl, self.cash.currency());
+                p.realized_pnl = Money::new(plan.pnl, currency);
                 self.positions.push(p);
             }
         }
-        Ok(pnl_money)
+        Money::new(plan.pnl, currency)
     }
 
     /// Record a tax lot into the aggregate: append it to the lot book and
@@ -1975,4 +2021,13 @@ impl TaxSummary {
             period_end,
         }
     }
+}
+
+/// Validated result of a position-only fill, ready to commit infallibly.
+struct PositionFillPlan {
+    idx: Option<usize>,
+    side: PositionSide,
+    quantity: Quantity,
+    entry: Price,
+    pnl: Decimal,
 }

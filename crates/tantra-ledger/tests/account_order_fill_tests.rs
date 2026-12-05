@@ -146,3 +146,87 @@ fn golden_sequence() {
     assert_eq!(a.positions[0].entry_price.value(), d("105"));
     assert_eq!(a.positions[0].updated_at, ts(2));
 }
+
+fn pos_fill(
+    a: &mut AccountState,
+    side: OrderSide,
+    q: u64,
+    p: &str,
+    t: i64,
+) -> Result<Money, AccountFillError> {
+    a.apply_position_fill(
+        &inst(),
+        side,
+        Quantity::from_u64(q),
+        Price::from_rupees(p).unwrap(),
+        ts(t),
+    )
+}
+
+#[test]
+fn position_fill_leaves_cash_untouched() {
+    let mut a = acct("5000");
+    pos_fill(&mut a, OrderSide::Buy, 10, "100", 0).unwrap();
+    pos_fill(&mut a, OrderSide::Sell, 4, "120", 1).unwrap();
+    assert_eq!(a.cash.amount(), d("5000"));
+    assert_eq!(a.net_quantity(&inst()), d("6"));
+}
+
+#[test]
+fn position_fill_same_direction_reaverages() {
+    let mut a = acct("0");
+    let p1 = pos_fill(&mut a, OrderSide::Buy, 10, "100", 0).unwrap();
+    let p2 = pos_fill(&mut a, OrderSide::Buy, 10, "110", 1).unwrap();
+    assert_eq!((p1.amount(), p2.amount()), (d("0"), d("0")));
+    assert_eq!(a.positions[0].quantity.value(), d("20"));
+    assert_eq!(a.positions[0].entry_price.value(), d("105"));
+    assert_eq!(a.positions[0].realized_pnl.amount(), d("0"));
+    assert_eq!(a.positions[0].updated_at, ts(1));
+}
+
+#[test]
+fn position_fill_realizes_pnl_long_and_short() {
+    let mut a = acct("0");
+    pos_fill(&mut a, OrderSide::Buy, 10, "100", 0).unwrap();
+    let pnl = pos_fill(&mut a, OrderSide::Sell, 10, "110", 1).unwrap();
+    assert_eq!(pnl.amount(), d("100"));
+    assert_eq!(pnl.currency(), Currency::Inr);
+
+    let mut s = acct("0");
+    pos_fill(&mut s, OrderSide::Sell, 10, "100", 0).unwrap();
+    let pnl = pos_fill(&mut s, OrderSide::Buy, 10, "90", 1).unwrap();
+    assert_eq!(pnl.amount(), d("100"));
+}
+
+#[test]
+fn position_fill_flips_beyond_quantity() {
+    let mut a = acct("0");
+    pos_fill(&mut a, OrderSide::Buy, 10, "100", 0).unwrap();
+    let pnl = pos_fill(&mut a, OrderSide::Sell, 25, "90", 1).unwrap();
+    assert_eq!(pnl.amount(), d("-100"));
+    assert_eq!(a.positions[0].side, PositionSide::Short);
+    assert_eq!(a.positions[0].quantity.value(), d("15"));
+    assert_eq!(a.positions[0].entry_price.value(), d("90"));
+}
+
+#[test]
+fn position_fill_matches_order_fill_with_zero_fee() {
+    let mut x = acct("0");
+    let mut y = acct("0");
+    for (i, (s, q, p)) in [
+        (OrderSide::Buy, 100, "100"),
+        (OrderSide::Sell, 40, "110"),
+        (OrderSide::Sell, 80, "105"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = i as i64;
+        let a = fill(&mut x, s, q, p, "0", t).unwrap();
+        let b = pos_fill(&mut y, s, q, p, t).unwrap();
+        assert_eq!(a, b);
+    }
+    assert_eq!(x.positions[0].quantity, y.positions[0].quantity);
+    assert_eq!(x.positions[0].entry_price, y.positions[0].entry_price);
+    assert_eq!(x.positions[0].realized_pnl, y.positions[0].realized_pnl);
+}
