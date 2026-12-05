@@ -144,30 +144,8 @@ impl ClearingCalendar {
     }
 }
 
-/// Product type for Indian equities: Delivery (CNC) vs Intraday (MIS).
-///
-/// This is the *broker contract-note* / execution product taxonomy
-/// (Delivery / Intraday / CoverOrder / BracketOrder); it is deliberately
-/// distinct from the journal crate's contract-note `ProductType`, and both are
-/// distinct from any future SEBI retail product segmentation (Tier 2A).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Product {
-    /// Cash and Carry / Delivery - results in Demat credit/debit on T+1
-    Delivery,
-    /// Margin Intraday Square-off - must be closed same day, no Demat delivery
-    Intraday,
-    /// Cover Order (Market + SL)
-    CoverOrder,
-    /// Bracket Order (Target + SL)
-    BracketOrder,
-}
-
-impl Product {
-    /// Check if this product requires Demat settlement (T+1).
-    pub fn requires_settlement(&self) -> bool {
-        matches!(self, Product::Delivery)
-    }
-}
+/// Canonical product taxonomy, owned by `tantra-core` (workspace gap 0014).
+pub use tantra_core::Product;
 
 /// A settlement instruction for a single trade.
 #[derive(Debug, Clone, Serialize, Deserialize)]

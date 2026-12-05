@@ -52,6 +52,23 @@ pub enum ProductType {
     Futures,
 }
 
+/// Charge-segment view over the canonical [`tantra_core::Product`] (gap 0014).
+///
+/// `Normal` (F&O carry) has no lossless equity segment (it needs the
+/// instrument class), so it is returned as the error rather than guessed.
+impl TryFrom<tantra_core::Product> for ProductType {
+    type Error = tantra_core::Product;
+
+    fn try_from(product: tantra_core::Product) -> Result<Self, Self::Error> {
+        use tantra_core::Product;
+        match product {
+            Product::Delivery | Product::Mtf => Ok(Self::Delivery),
+            Product::Intraday | Product::CoverOrder | Product::BracketOrder => Ok(Self::Intraday),
+            Product::Normal => Err(product),
+        }
+    }
+}
+
 /// Result of comparing calculated vs broker charges
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComparisonResult {
