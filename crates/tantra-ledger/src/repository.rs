@@ -24,7 +24,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tantra_core::{
     AccountId, AlgoId, ClientOrderId, Currency, FillReport, InstrumentId, Money, OrderSide,
-    OrderStatus, OrderType, PositionSide, Price, Quantity, TimeInForce, TransactionId,
+    OrderStatus, OrderType, Price, Quantity, TimeInForce, TransactionId,
 };
 use thiserror::Error;
 
@@ -98,21 +98,7 @@ pub struct AccountRecord {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Aggregate position record representing an account's net exposure in an
-/// instrument (the repository's read-side projection of the underlying
-/// [`AccountState`] aggregate).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PositionRecord {
-    pub account_id: AccountId,
-    pub instrument: InstrumentId,
-    pub side: PositionSide,
-    pub quantity: Quantity,
-    pub avg_price: Price,
-    pub realized_pnl: Money,
-    pub unrealized_pnl: Money,
-    pub lots: Vec<TaxLot>,
-    pub updated_at: DateTime<Utc>,
-}
+pub use tantra_core::PositionRecord;
 
 /// Double-entry posting side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

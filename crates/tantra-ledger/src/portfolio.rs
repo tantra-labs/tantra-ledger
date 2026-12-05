@@ -461,42 +461,7 @@ pub struct HeldPosition {
 /// the real entry date must override via [`HeldPosition::with_entry_date`]).
 const DEFAULT_ENTRY_DATE: &str = "2026-01-01";
 
-/// A FIFO tax lot: the canonical cost-basis record for strict FIFO settlement
-/// accounting.
-///
-/// Superset of the deleted `Fitolot` / `CostBasisLot` stubs and of the
-/// facade repository's former private copy: the *one* shared definition.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaxLot {
-    pub lot_id: tantra_core::LotId,
-    pub account_id: tantra_core::AccountId,
-    pub instrument: InstrumentId,
-    pub side: PositionSide,
-    pub entry_price: Price,
-    pub quantity: Quantity,
-    pub remaining_quantity: Quantity,
-    pub entry_date: NaiveDate,
-    pub created_at: DateTime<Utc>,
-}
-
-impl TaxLot {
-    /// True once the lot has been fully matched away.
-    pub fn is_exhausted(&self) -> bool {
-        self.remaining_quantity.value() <= Decimal::ZERO
-    }
-}
-
-/// Realized gain/loss details for a matched tax lot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MatchedLot {
-    pub lot_id: tantra_core::LotId,
-    pub matched_quantity: Quantity,
-    pub entry_price: Price,
-    pub exit_price: Price,
-    pub realized_pnl: Money,
-    pub holding_period_days: i64,
-    pub is_long_term: bool,
-}
+pub use tantra_core::{MatchedLot, TaxLot};
 
 /// The matching input for [`AccountState::match_lots`]: the slice of a fill
 /// report the FIFO engine actually needs (the projection repositories use).
