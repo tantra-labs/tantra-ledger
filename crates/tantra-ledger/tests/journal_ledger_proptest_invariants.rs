@@ -322,7 +322,7 @@ fn test_extensive_randomized_accounting_invariants_10k_ops() {
         assert!(ledger.verify_accounting_identity().is_ok());
     }
 
-    assert_eq!(ledger.transactions.len(), 10_001);
+    assert_eq!(ledger.transactions().len(), 10_001);
     assert!(ledger.total_debits() == ledger.total_credits());
     assert!(ledger.verify_accounting_identity().is_ok());
 }
@@ -334,22 +334,36 @@ fn test_mutation_rigor_legacy_dp_charges() {
     assert_eq!(dp, Decimal::new(155, 1));
 }
 
+fn tx(id: &str, debits: &[(&str, i64)], credits: &[(&str, i64)]) -> Transaction {
+    let leg = |legs: &[(&str, i64)]| -> BTreeMap<AccountCode, Decimal> {
+        legs.iter()
+            .map(|(code, amt)| (AccountCode::new(*code), Decimal::from(*amt)))
+            .collect()
+    };
+    Transaction {
+        id: id.to_string(),
+        timestamp: fixed_now(),
+        debits: leg(debits),
+        credits: leg(credits),
+        description: "test".to_string(),
+    }
+}
+
 #[test]
 fn test_mutation_rigor_ledger_balance_failures() {
     let mut ledger = DoubleEntryLedger::new();
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::CASH_AT_BROKER),
-        Decimal::from(100),
-    );
-    ledger.credit_balances.insert(
-        AccountCode::new(AccountCode::OPENING_CAPITAL),
-        Decimal::from(50),
-    );
+    ledger
+        .post(tx(
+            "tx_1",
+            &[(AccountCode::CASH_AT_BROKER, 100)],
+            &[(AccountCode::LIABILITIES_MARGIN_PAYABLE, 100)],
+        ))
+        .unwrap();
 
-    // Debits (100) != Credits (50) -> must return false
-    assert!(!ledger.verify_double_entry_balance());
+    // Posting keeps debits == credits.
+    assert!(ledger.verify_double_entry_balance());
 
-    // Accounting identity lhs (100 + 0) != rhs (50 + 0 - 0 - 0) -> must return Err
+    // Accounting identity lhs (100 + 0) != rhs (0 + 0 - 0 - 0) -> must return Err
     assert!(ledger.verify_accounting_identity().is_err());
 }
 
@@ -359,62 +373,32 @@ fn test_mutation_rigor_account_code_aggregation() {
     // AccountCode — the duplicated legacy short names were deleted, so
     // statutory_charges sums the six canonical charge codes (1+3+5+7+9+11).
     let mut ledger = DoubleEntryLedger::new();
+    ledger
+        .post(tx(
+            "tx_agg",
+            &[
+                (AccountCode::CASH_AT_BROKER, 150),
+                (AccountCode::HOLDINGS_EQUITY_DELIVERY, 280),
+                (AccountCode::EXPENSES_BROKERAGE, 30),
+                (AccountCode::EXPENSES_TAXES_STT, 1),
+                (AccountCode::EXPENSES_TAXES_STAMP_DUTY, 3),
+                (AccountCode::EXPENSES_EXCHANGE_FEES, 5),
+                (AccountCode::EXPENSES_SEBI_FEES, 7),
+                (AccountCode::EXPENSES_TAXES_GST, 9),
+                (AccountCode::EXPENSES_DP_CHARGES, 11),
+            ],
+            &[
+                (AccountCode::OPENING_CAPITAL, 370),
+                (AccountCode::INCOME_REALIZED_PNL, 126),
+            ],
+        ))
+        .unwrap();
 
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::CASH_AT_BROKER),
-        Decimal::from(150),
-    );
     assert_eq!(ledger.cash_balance(), Decimal::from(150));
-
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::HOLDINGS_EQUITY_DELIVERY),
-        Decimal::from(280),
-    );
     assert_eq!(ledger.holdings_balance(), Decimal::from(280));
-
-    ledger.credit_balances.insert(
-        AccountCode::new(AccountCode::OPENING_CAPITAL),
-        Decimal::from(370),
-    );
     assert_eq!(ledger.opening_capital(), Decimal::from(370));
-
-    ledger.credit_balances.insert(
-        AccountCode::new(AccountCode::INCOME_REALIZED_PNL),
-        Decimal::from(460),
-    );
-    assert_eq!(ledger.realized_pnl(), Decimal::from(460));
-
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::EXPENSES_BROKERAGE),
-        Decimal::from(30),
-    );
+    assert_eq!(ledger.realized_pnl(), Decimal::from(126));
     assert_eq!(ledger.brokerage(), Decimal::from(30));
-
-    // Statutory Charges (the six canonical charge codes)
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::EXPENSES_TAXES_STT),
-        Decimal::from(1),
-    );
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::EXPENSES_TAXES_STAMP_DUTY),
-        Decimal::from(3),
-    );
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::EXPENSES_EXCHANGE_FEES),
-        Decimal::from(5),
-    );
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::EXPENSES_SEBI_FEES),
-        Decimal::from(7),
-    );
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::EXPENSES_TAXES_GST),
-        Decimal::from(9),
-    );
-    ledger.debit_balances.insert(
-        AccountCode::new(AccountCode::EXPENSES_DP_CHARGES),
-        Decimal::from(11),
-    );
     assert_eq!(ledger.statutory_charges(), Decimal::from(36));
 }
 

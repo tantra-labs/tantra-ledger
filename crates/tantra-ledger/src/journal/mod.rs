@@ -47,7 +47,7 @@ pub use contract_notes::{
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tantra_core::OrderSide;
 use thiserror::Error;
 
@@ -62,6 +62,48 @@ pub enum LedgerError {
     InsufficientBalance,
     #[error("Unknown account: {0}")]
     UnknownAccount(String),
+}
+
+/// Side of the ledger on which an account kind normally carries its balance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NormalSide {
+    Debit,
+    Credit,
+}
+
+/// Top-level classification of a chart-of-accounts code (its first
+/// `:`-separated segment).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum AccountKind {
+    Asset,
+    Liability,
+    Equity,
+    Income,
+    Expense,
+}
+
+impl AccountKind {
+    /// The side on which this kind normally carries a positive balance.
+    #[must_use]
+    pub fn normal_side(self) -> NormalSide {
+        match self {
+            Self::Asset | Self::Expense => NormalSide::Debit,
+            Self::Liability | Self::Equity | Self::Income => NormalSide::Credit,
+        }
+    }
+
+    fn from_root(root: &str) -> Option<Self> {
+        match root {
+            "Assets" => Some(Self::Asset),
+            "Liabilities" => Some(Self::Liability),
+            "Equity" => Some(Self::Equity),
+            "Income" => Some(Self::Income),
+            "Expenses" => Some(Self::Expense),
+            _ => None,
+        }
+    }
 }
 
 /// Canonical ledger account code in the Chart of Accounts.
@@ -94,6 +136,21 @@ impl AccountCode {
     #[must_use]
     pub fn new(code: impl Into<String>) -> Self {
         Self(code.into())
+    }
+
+    /// Validating constructor: non-empty, known kind root, no empty segments.
+    pub fn try_new(code: impl Into<String>) -> Result<Self, LedgerError> {
+        let code = code.into();
+        if code.split(':').any(str::is_empty) || Self(code.clone()).kind().is_none() {
+            return Err(LedgerError::UnknownAccount(code));
+        }
+        Ok(Self(code))
+    }
+
+    /// Account kind derived from the first segment, if it is a known root.
+    #[must_use]
+    pub fn kind(&self) -> Option<AccountKind> {
+        AccountKind::from_root(self.0.split(':').next().unwrap_or_default())
     }
 
     /// Borrow the raw code.
@@ -132,17 +189,53 @@ pub struct Transaction {
     pub description: String,
 }
 
-/// Post a transaction to the ledger.
-/// Ensures debits total equals credits total (double-entry bookkeeping).
-pub fn post_transaction(transaction: &Transaction) -> Result<(), LedgerError> {
-    let total_debits: Decimal = transaction.debits.values().sum();
-    let total_credits: Decimal = transaction.credits.values().sum();
-
-    if total_debits != total_credits {
-        return Err(LedgerError::InvalidAmount);
+impl Transaction {
+    /// Validating constructor; see [`Transaction::validate`] rules.
+    pub fn try_new(
+        id: impl Into<String>,
+        timestamp: DateTime<Utc>,
+        debits: BTreeMap<AccountCode, Decimal>,
+        credits: BTreeMap<AccountCode, Decimal>,
+        description: impl Into<String>,
+    ) -> Result<Self, LedgerError> {
+        let tx = Self {
+            id: id.into(),
+            timestamp,
+            debits,
+            credits,
+            description: description.into(),
+        };
+        tx.validate()?;
+        Ok(tx)
     }
 
-    Ok(())
+    /// Non-empty trimmed id, at least one debit and one credit leg, every leg
+    /// positive, known account kinds, and equal totals.
+    fn validate(&self) -> Result<(), LedgerError> {
+        if self.id.trim().is_empty() || self.debits.is_empty() || self.credits.is_empty() {
+            return Err(LedgerError::InvalidAmount);
+        }
+        for (account, amount) in self.debits.iter().chain(self.credits.iter()) {
+            if account.kind().is_none() {
+                return Err(LedgerError::UnknownAccount(account.0.clone()));
+            }
+            if *amount <= Decimal::ZERO {
+                return Err(LedgerError::InvalidAmount);
+            }
+        }
+        let total_debits: Decimal = self.debits.values().copied().sum();
+        let total_credits: Decimal = self.credits.values().copied().sum();
+        if total_debits != total_credits {
+            return Err(LedgerError::InvalidAmount);
+        }
+        Ok(())
+    }
+}
+
+/// Validate a transaction without posting it (same rules as
+/// [`DoubleEntryLedger::post`], minus the duplicate-id check).
+pub fn post_transaction(transaction: &Transaction) -> Result<(), LedgerError> {
+    transaction.validate()
 }
 
 /// Canonical Double-Entry General Ledger.
@@ -150,9 +243,10 @@ pub fn post_transaction(transaction: &Transaction) -> Result<(), LedgerError> {
 /// balance sheet integrity across the full Indian equity trading lifecycle.
 #[derive(Debug, Clone, Default)]
 pub struct DoubleEntryLedger {
-    pub debit_balances: BTreeMap<AccountCode, Decimal>,
-    pub credit_balances: BTreeMap<AccountCode, Decimal>,
-    pub transactions: Vec<Transaction>,
+    debit_balances: BTreeMap<AccountCode, Decimal>,
+    credit_balances: BTreeMap<AccountCode, Decimal>,
+    transactions: Vec<Transaction>,
+    posted_ids: BTreeSet<String>,
 }
 
 impl DoubleEntryLedger {
@@ -161,26 +255,37 @@ impl DoubleEntryLedger {
         Self::default()
     }
 
-    /// Post a balanced transaction to the ledger.
-    /// Returns `Ok(())` if debits match credits, or `Err(LedgerError::InvalidAmount)` if unbalanced.
+    /// Replay a transaction log through [`Self::post`].
+    pub fn from_log(txs: impl IntoIterator<Item = Transaction>) -> Result<Self, LedgerError> {
+        let mut ledger = Self::new();
+        for tx in txs {
+            ledger.post(tx)?;
+        }
+        Ok(ledger)
+    }
+
+    /// Debit-side balances per account.
+    pub fn debit_balances(&self) -> &BTreeMap<AccountCode, Decimal> {
+        &self.debit_balances
+    }
+
+    /// Credit-side balances per account.
+    pub fn credit_balances(&self) -> &BTreeMap<AccountCode, Decimal> {
+        &self.credit_balances
+    }
+
+    /// Posted transactions in posting order.
+    pub fn transactions(&self) -> &[Transaction] {
+        &self.transactions
+    }
+
+    /// Post a validated transaction. Atomic: on error nothing is mutated.
+    /// Errors: `InvalidAmount` (unbalanced/empty/non-positive leg),
+    /// `UnknownAccount`, `DuplicateEntry` (reused id).
     pub fn post(&mut self, transaction: Transaction) -> Result<(), LedgerError> {
-        let total_debits: Decimal = transaction.debits.values().copied().sum();
-        let total_credits: Decimal = transaction.credits.values().copied().sum();
-
-        if total_debits != total_credits {
-            return Err(LedgerError::InvalidAmount);
-        }
-
-        // Validate non-negative amounts (each leg must be > 0)
-        for amount in transaction.debits.values() {
-            if *amount <= Decimal::ZERO {
-                return Err(LedgerError::InvalidAmount);
-            }
-        }
-        for amount in transaction.credits.values() {
-            if *amount <= Decimal::ZERO {
-                return Err(LedgerError::InvalidAmount);
-            }
+        transaction.validate()?;
+        if self.posted_ids.contains(&transaction.id) {
+            return Err(LedgerError::DuplicateEntry(transaction.id));
         }
 
         for (account, amount) in &transaction.debits {
@@ -190,6 +295,7 @@ impl DoubleEntryLedger {
             *self.credit_balances.entry(account.clone()).or_default() += *amount;
         }
 
+        self.posted_ids.insert(transaction.id.clone());
         self.transactions.push(transaction);
         Ok(())
     }

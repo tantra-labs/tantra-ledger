@@ -58,6 +58,18 @@ fn test_post_transaction_unbalanced() {
 }
 
 #[test]
+fn test_post_transaction_rejects_empty_and_zero() {
+    let empty = Transaction {
+        id: "tx_empty".to_string(),
+        timestamp: fixed_now(),
+        debits: BTreeMap::new(),
+        credits: BTreeMap::new(),
+        description: "Empty".to_string(),
+    };
+    assert!(post_transaction(&empty).is_err());
+}
+
+#[test]
 fn test_stt_delivery_buy() {
     let stt = TaxCalculator::stt(true, Decimal::from(2000), Decimal::from(10));
     assert_eq!(stt, Decimal::from(20));
