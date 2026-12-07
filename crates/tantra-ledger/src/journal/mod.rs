@@ -121,6 +121,9 @@ pub struct AccountCode(pub String);
 impl AccountCode {
     pub const CASH_AT_BROKER: &'static str = "Assets:Cash:BrokerAccount";
     pub const HOLDINGS_EQUITY_DELIVERY: &'static str = "Assets:Holdings:EquityDelivery";
+    pub const HOLDINGS_EQUITY_INTRADAY: &'static str = "Assets:Holdings:EquityIntraday";
+    pub const HOLDINGS_OPTIONS: &'static str = "Assets:Holdings:Options";
+    pub const HOLDINGS_FUTURES: &'static str = "Assets:Holdings:Futures";
     pub const LIABILITIES_MARGIN_PAYABLE: &'static str = "Liabilities:MarginPayable";
     pub const OPENING_CAPITAL: &'static str = "Equity:OpeningCapital";
     pub const EXPENSES_BROKERAGE: &'static str = "Expenses:Brokerage";
@@ -131,6 +134,17 @@ impl AccountCode {
     pub const EXPENSES_SEBI_FEES: &'static str = "Expenses:SEBIFees";
     pub const EXPENSES_DP_CHARGES: &'static str = "Expenses:DPCharges";
     pub const INCOME_REALIZED_PNL: &'static str = "Income:RealizedPnL";
+
+    /// Holdings account for a product segment.
+    #[must_use]
+    pub fn holdings_for(product: ProductType) -> Self {
+        Self::new(match product {
+            ProductType::Delivery => Self::HOLDINGS_EQUITY_DELIVERY,
+            ProductType::Intraday => Self::HOLDINGS_EQUITY_INTRADAY,
+            ProductType::Options => Self::HOLDINGS_OPTIONS,
+            ProductType::Futures => Self::HOLDINGS_FUTURES,
+        })
+    }
 
     /// Wrap a raw chart-of-accounts code.
     #[must_use]
@@ -350,6 +364,19 @@ impl DoubleEntryLedger {
         self.net_debit_balance(&AccountCode::new(AccountCode::HOLDINGS_EQUITY_DELIVERY))
     }
 
+    /// Current holdings at acquisition cost across every product account.
+    pub fn total_holdings_balance(&self) -> Decimal {
+        [
+            ProductType::Delivery,
+            ProductType::Intraday,
+            ProductType::Options,
+            ProductType::Futures,
+        ]
+        .into_iter()
+        .map(|p| self.net_debit_balance(&AccountCode::holdings_for(p)))
+        .sum()
+    }
+
     /// Opening equity / capital deposited.
     pub fn opening_capital(&self) -> Decimal {
         self.net_credit_balance(&AccountCode::new(AccountCode::OPENING_CAPITAL))
@@ -384,7 +411,7 @@ impl DoubleEntryLedger {
     /// Verifies the fundamental balance sheet accounting identity:
     /// Cash + Holdings == Opening Capital + Realized PnL - Statutory Charges - Brokerage
     pub fn verify_accounting_identity(&self) -> Result<(), (Decimal, Decimal)> {
-        let lhs = self.cash_balance() + self.holdings_balance();
+        let lhs = self.cash_balance() + self.total_holdings_balance();
         let rhs = self.opening_capital() + self.realized_pnl()
             - self.statutory_charges()
             - self.brokerage();
@@ -418,9 +445,21 @@ impl DoubleEntryLedger {
         })
     }
 
-    /// Helper to record an equity buy execution with statutory charges.
+    /// Helper to record an equity (delivery) buy execution with statutory charges.
     pub fn record_buy(
         &mut self,
+        tx_id: &str,
+        timestamp: DateTime<Utc>,
+        notional: Decimal,
+        charges: &TaxBreakdown,
+    ) -> Result<(), LedgerError> {
+        self.record_buy_for(ProductType::Delivery, tx_id, timestamp, notional, charges)
+    }
+
+    /// Helper to record a buy execution booked to the product's holdings account.
+    pub fn record_buy_for(
+        &mut self,
+        product: ProductType,
         tx_id: &str,
         timestamp: DateTime<Utc>,
         notional: Decimal,
@@ -430,10 +469,7 @@ impl DoubleEntryLedger {
         let total_cash = notional + total_charges;
 
         let mut debits = BTreeMap::new();
-        debits.insert(
-            AccountCode::new(AccountCode::HOLDINGS_EQUITY_DELIVERY),
-            notional,
-        );
+        debits.insert(AccountCode::holdings_for(product), notional);
         if charges.brokerage > Decimal::ZERO {
             debits.insert(
                 AccountCode::new(AccountCode::EXPENSES_BROKERAGE),
@@ -485,13 +521,33 @@ impl DoubleEntryLedger {
             timestamp,
             debits,
             credits,
-            description: "Equity buy execution".to_string(),
+            description: product_description("buy", product),
         })
     }
 
-    /// Helper to record an equity sell execution with cost-basis relief, realized PnL, and statutory charges.
+    /// Helper to record an equity (delivery) sell execution with cost-basis relief, realized PnL, and statutory charges.
     pub fn record_sell(
         &mut self,
+        tx_id: &str,
+        timestamp: DateTime<Utc>,
+        proceeds: Decimal,
+        cost_basis: Decimal,
+        charges: &TaxBreakdown,
+    ) -> Result<(), LedgerError> {
+        self.record_sell_for(
+            ProductType::Delivery,
+            tx_id,
+            timestamp,
+            proceeds,
+            cost_basis,
+            charges,
+        )
+    }
+
+    /// Helper to record a sell execution relieving the product's holdings account.
+    pub fn record_sell_for(
+        &mut self,
+        product: ProductType,
         tx_id: &str,
         timestamp: DateTime<Utc>,
         proceeds: Decimal,
@@ -556,10 +612,7 @@ impl DoubleEntryLedger {
             );
         }
 
-        credits.insert(
-            AccountCode::new(AccountCode::HOLDINGS_EQUITY_DELIVERY),
-            cost_basis,
-        );
+        credits.insert(AccountCode::holdings_for(product), cost_basis);
 
         if pnl >= Decimal::ZERO {
             if pnl > Decimal::ZERO {
@@ -575,9 +628,20 @@ impl DoubleEntryLedger {
             timestamp,
             debits,
             credits,
-            description: "Equity sell execution".to_string(),
+            description: product_description("sell", product),
         })
     }
+}
+
+/// Journal description; delivery keeps the legacy wording.
+fn product_description(side: &str, product: ProductType) -> String {
+    let label = match product {
+        ProductType::Delivery => return format!("Equity {side} execution"),
+        ProductType::Intraday => "INTRADAY",
+        ProductType::Options => "OPTIONS",
+        ProductType::Futures => "FUTURES",
+    };
+    format!("Equity {side} execution ({label})")
 }
 
 /// Indian statutory tax calculator.
