@@ -244,13 +244,13 @@ fn test_time_in_force_vocabulary_is_canonical() {
 
 #[test]
 fn test_transition_rejects_illegal_leap() {
-    let err = OrderStateMachine::transition(OrderStatus::PendingNew, OrderStatus::Filled)
-        .expect_err("PendingNew -> Filled must be illegal without fills");
+    let err = OrderStateMachine::transition(OrderStatus::New, OrderStatus::PendingNew)
+        .expect_err("New -> PendingNew must be illegal (no backwards edges)");
     assert!(matches!(
         err,
         TransitionError::Illegal {
-            from: OrderStatus::PendingNew,
-            to: OrderStatus::Filled,
+            from: OrderStatus::New,
+            to: OrderStatus::PendingNew,
         }
     ));
 }
@@ -437,7 +437,7 @@ fn test_fill_exceeds_target_is_rejected() {
 }
 
 #[test]
-fn test_fill_after_cancel_is_rejected() {
+fn test_fill_after_cancel_is_late_fill() {
     let mut oms = OrderStateMachine::new();
     let request = sample_request(fixed_uuid(32), 5);
     oms.submit_order(&request, fixed_time()).expect("submit ok");
@@ -448,13 +448,14 @@ fn test_fill_after_cancel_is_rejected() {
         &fill_for(request.client_order_id.as_uuid(), "f6", 5),
         later_time(),
     );
-    assert!(matches!(
+    assert_eq!(
         result,
-        Err(OrderError::OrderNotActive {
-            status: OrderStatus::Cancelled,
-            ..
+        Ok(FillOutcome::LateFill {
+            state: OrderStatus::Cancelled,
+            filled_quantity: Quantity::from_u64(5)
         })
-    ));
+    );
+    assert_eq!(oms.get_state(&cid), Some(OrderStatus::Cancelled));
 }
 
 #[test]

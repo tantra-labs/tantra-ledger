@@ -16,10 +16,15 @@
 //!   `async` functions. Time is injected: every entry point takes an explicit
 //!   `now: DateTime<Utc>`, and IDs are never minted with `Uuid::new_v4()`
 //!   inside the domain (the caller-supplied request carries the correlation ID).
-//! - `OrderState::PendingCancel` was dropped: the canonical
-//!   [`OrderStatus`] vocabulary has no pre-cancellation state; cancellation
-//!   transitions directly to `Cancelled` (SEBI audit streams carry cancellation
-//!   *requests* as events, not order states).
+//! - The canonical [`OrderStatus`] vocabulary has no `PendingCancel` state, so a
+//!   cancellation *request* is tracked as a side flag on the state machine
+//!   ([`OrderStateMachine::request_cancel`]) rather than as an order state. The
+//!   order stays in its live state (fills keep applying) until the broker
+//!   confirms ([`OrderStateMachine::cancel_acked`]) or refuses
+//!   ([`OrderStateMachine::cancel_rejected`]) the cancel.
+//! - A fill reported after `Cancelled` / `Expired` (cancel-vs-fill race) is
+//!   accounted for and returned as [`FillOutcome::LateFill`]; the terminal state
+//!   is kept.
 //! - The obsolete OMS-local `CostBasisLot` was deleted; tax-lot accounting is
 //!   owned by `tantra-ledger-portfolio` (`TaxLot` / `AccountState::match_lots`).
 
@@ -326,6 +331,15 @@ pub enum FillOutcome {
         /// Current state of the order.
         state: OrderStatus,
     },
+    /// The fill arrived after the order became `Cancelled` or `Expired`
+    /// (cancel-vs-fill race). It was accounted for (quantity, VWAP, fees) but
+    /// the terminal state is unchanged.
+    LateFill {
+        /// Terminal state of the order (unchanged).
+        state: OrderStatus,
+        /// Cumulative filled quantity after applying the fill.
+        filled_quantity: Quantity,
+    },
 }
 
 impl OrderEntry {
@@ -386,10 +400,16 @@ impl OrderEntry {
 ///   is reached; fills beyond the target are strictly rejected and replayed
 ///   fills (same `fill_id`) are idempotent `Duplicate`s, so the cumulative
 ///   counter can never be double-counted (gap 0017).
-/// - Terminal states are absorbing: no transition out is legal.
+/// - Terminal states are absorbing: no transition out is legal. The only
+///   post-terminal accounting is a [`FillOutcome::LateFill`] on a `Cancelled`
+///   / `Expired` order.
+/// - A pending cancellation is a side flag (`cancel_requested`), not an order
+///   state: see [`OrderStateMachine::request_cancel`].
 #[derive(Debug, Clone)]
 pub struct OrderStateMachine {
     orders: BTreeMap<ClientOrderId, OrderEntry>,
+    /// Orders with a cancel request awaiting broker confirmation.
+    cancel_requested: BTreeSet<ClientOrderId>,
 }
 
 impl Default for OrderStateMachine {
@@ -404,6 +424,7 @@ impl OrderStateMachine {
     pub const fn new() -> Self {
         Self {
             orders: BTreeMap::new(),
+            cancel_requested: BTreeSet::new(),
         }
     }
 
@@ -424,10 +445,16 @@ impl OrderStateMachine {
                 | (PendingNew, Cancelled)
                 // A first fill may land before the acknowledgement is processed.
                 | (PendingNew, PartiallyFilled)
+                | (PendingNew, Filled)
+                | (PendingNew, Expired)
+                | (New, Expired)
+                | (PartiallyFilled, Expired)
                 | (New, PartiallyFilled)
                 | (New, Filled)
                 | (New, Cancelled)
                 | (New, Rejected)
+                // Successive partial fills keep the order partially filled.
+                | (PartiallyFilled, PartiallyFilled)
                 | (PartiallyFilled, Filled)
                 | (PartiallyFilled, Cancelled)
                 // Terminal states are absorbing.
@@ -598,7 +625,84 @@ impl OrderStateMachine {
         client_order_id: &ClientOrderId,
         now: DateTime<Utc>,
     ) -> Result<OrderAck, OrderError> {
-        self.terminate(client_order_id, OrderStatus::Cancelled, now)
+        self.cancel_acked(client_order_id, now)
+    }
+
+    /// Broker confirmed the cancellation: move the order to `Cancelled` and
+    /// clear any pending cancel request.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown,
+    /// [`OrderError::OrderNotActive`] when already terminal.
+    pub fn cancel_acked(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        now: DateTime<Utc>,
+    ) -> Result<OrderAck, OrderError> {
+        let ack = self.terminate(client_order_id, OrderStatus::Cancelled, now)?;
+        self.cancel_requested.remove(client_order_id);
+        Ok(ack)
+    }
+
+    /// Record that a cancel was sent to the broker. The order state does not
+    /// change and fills keep applying until the cancel is acknowledged or
+    /// rejected. Idempotent.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown,
+    /// [`OrderError::OrderNotActive`] when already terminal.
+    pub fn request_cancel(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        _now: DateTime<Utc>,
+    ) -> Result<(), OrderError> {
+        let entry = self
+            .orders
+            .get(client_order_id)
+            .ok_or(OrderError::OrderNotFound(*client_order_id))?;
+        if entry.is_terminal() {
+            return Err(OrderError::OrderNotActive {
+                order_id: *client_order_id,
+                status: entry.state,
+            });
+        }
+        self.cancel_requested.insert(*client_order_id);
+        Ok(())
+    }
+
+    /// Whether a cancel request is awaiting broker confirmation.
+    #[must_use]
+    pub fn is_cancel_requested(&self, client_order_id: &ClientOrderId) -> bool {
+        self.cancel_requested.contains(client_order_id)
+    }
+
+    /// Broker refused the cancellation: clear the pending request; the order
+    /// state is unchanged.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown.
+    pub fn cancel_rejected(&mut self, client_order_id: &ClientOrderId) -> Result<(), OrderError> {
+        if !self.orders.contains_key(client_order_id) {
+            return Err(OrderError::OrderNotFound(*client_order_id));
+        }
+        self.cancel_requested.remove(client_order_id);
+        Ok(())
+    }
+
+    /// Apply a validity expiry (day / IOC remainder): move an active order to
+    /// `Expired`. Legal from `PendingNew`, `New` and `PartiallyFilled`.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown,
+    /// [`OrderError::OrderNotActive`] when already terminal.
+    pub fn expire_order(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        now: DateTime<Utc>,
+    ) -> Result<OrderAck, OrderError> {
+        let ack = self.terminate(client_order_id, OrderStatus::Expired, now)?;
+        self.cancel_requested.remove(client_order_id);
+        Ok(ack)
     }
 
     /// Apply a broker / exchange rejection. Legal from `PendingNew` and `New`
@@ -632,7 +736,10 @@ impl OrderStateMachine {
             .get_mut(client_order_id)
             .ok_or(OrderError::OrderNotFound(*client_order_id))?;
         if entry.state == OrderStatus::PendingNew {
-            entry.state = OrderStatus::New;
+            entry.state =
+                OrderStateMachine::transition(entry.state, OrderStatus::New).map_err(|_| {
+                    OrderError::BrokerError("illegal transition PendingNew -> New".into())
+                })?;
             entry.updated_at = now;
         }
         Ok(entry.state)
@@ -704,7 +811,8 @@ impl OrderStateMachine {
         if entry.exec_ids.contains(&fill.fill_id) {
             return Ok(FillOutcome::Duplicate { state: entry.state });
         }
-        if entry.is_terminal() {
+        let late = matches!(entry.state, OrderStatus::Cancelled | OrderStatus::Expired);
+        if entry.is_terminal() && !late {
             return Err(OrderError::OrderNotActive {
                 order_id: client_order_id,
                 status: entry.state,
@@ -763,6 +871,19 @@ impl OrderStateMachine {
             None => entry.total_commission,
         };
         let new_qty = Quantity::try_new(projected).map_err(|_| accounting())?;
+        let state = if late {
+            entry.state
+        } else {
+            let to = if projected >= target {
+                OrderStatus::Filled
+            } else {
+                OrderStatus::PartiallyFilled
+            };
+            let from = entry.state;
+            OrderStateMachine::transition(from, to).map_err(|_| {
+                OrderError::BrokerError(format!("illegal transition {from:?} -> {to:?}"))
+            })?
+        };
 
         entry.filled_quantity = new_qty;
         entry.avg_fill_price = Some(new_avg);
@@ -770,12 +891,16 @@ impl OrderStateMachine {
         entry.total_commission = new_commission;
         entry.exec_ids.insert(fill.fill_id.clone());
         entry.updated_at = now;
-        let state = if projected >= target {
-            OrderStatus::Filled
-        } else {
-            OrderStatus::PartiallyFilled
-        };
         entry.state = state;
+        if late {
+            return Ok(FillOutcome::LateFill {
+                state,
+                filled_quantity: new_qty,
+            });
+        }
+        if state == OrderStatus::Filled {
+            self.cancel_requested.remove(&client_order_id);
+        }
         Ok(FillOutcome::Applied {
             state,
             fully_filled: state == OrderStatus::Filled,

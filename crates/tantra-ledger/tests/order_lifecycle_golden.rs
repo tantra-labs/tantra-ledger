@@ -38,6 +38,7 @@ fn golden_fill_stream_dedupes_and_aggregates() {
         match oms.process_fill(&fill, ts).unwrap() {
             FillOutcome::Applied { .. } => applied += 1,
             FillOutcome::Duplicate { .. } => dup += 1,
+            FillOutcome::LateFill { .. } => {}
         }
     }
     let exp = &fx["expected"];
