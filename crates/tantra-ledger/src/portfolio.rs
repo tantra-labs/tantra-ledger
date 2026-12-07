@@ -29,7 +29,6 @@
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1560,102 +1559,9 @@ pub fn value(state: &PortfolioState, marks: &Marks) -> PortfolioSnapshot {
     }
 }
 
-/// Apply a fill to a position, updating quantity and tracking realized PnL.
-/// Uses FIFO: first-in-first-out lot elimination.
-pub fn apply_fill(
-    pos: &mut HeldPosition,
-    _side: PositionSide,
-    fill_qty: u64,
-    fill_price: Price,
-) -> Money {
-    let fill_qty_dec = Decimal::from(fill_qty);
-    let entry_price_dec = pos.entry_price.value();
-    let fill_price_dec = fill_price.value();
-
-    match pos.side {
-        PositionSide::Long => {
-            if fill_qty_dec <= pos.quantity.value() {
-                // Partial fill: reduce quantity, compute PnL on the filled portion
-                let pnl = (fill_price_dec - entry_price_dec) * fill_qty_dec;
-                pos.quantity = Quantity::try_new(pos.quantity.value() - fill_qty_dec)
-                    .expect("non-negative quantity");
-                Money::inr(pnl)
-            } else {
-                // Full close + reverse: the existing long is closed entirely
-                // (realize PnL on ONLY that closed quantity), and a new SHORT
-                // leg is opened for the overfilled remainder at the fill
-                // price. The remainder is a fresh unrealized position, not
-                // already-realized PnL.
-                let closed_qty = pos.quantity.value();
-                let pnl_on_close = (fill_price_dec - entry_price_dec) * closed_qty;
-                let reverse_qty = fill_qty_dec - closed_qty;
-                pos.side = PositionSide::Short;
-                pos.quantity = Quantity::try_new(reverse_qty).expect("non-negative quantity");
-                pos.entry_price = fill_price;
-                pos.entry_lot_ids.clear();
-                Money::inr(pnl_on_close)
-            }
-        }
-        PositionSide::Short => {
-            if fill_qty_dec <= pos.quantity.value() {
-                // Short realized PnL is symmetric to Long: profit when the
-                // buy-back (fill_price) is BELOW the entry (short-sale) price.
-                let pnl = (entry_price_dec - fill_price_dec) * fill_qty_dec;
-                pos.quantity = Quantity::try_new(pos.quantity.value() - fill_qty_dec)
-                    .expect("non-negative quantity");
-                Money::inr(pnl)
-            } else {
-                // Full close + reverse: symmetric to the Long case above.
-                let closed_qty = pos.quantity.value();
-                let pnl_on_close = (entry_price_dec - fill_price_dec) * closed_qty;
-                let reverse_qty = fill_qty_dec - closed_qty;
-                pos.side = PositionSide::Long;
-                pos.quantity = Quantity::try_new(reverse_qty).expect("non-negative quantity");
-                pos.entry_price = fill_price;
-                pos.entry_lot_ids.clear();
-                Money::inr(pnl_on_close)
-            }
-        }
-    }
-}
-
-/// Apply a fill to an account position.
-pub fn apply_fill_to_account(
-    account: &mut AccountState,
-    instrument_id: InstrumentId,
-    side: PositionSide,
-    fill_qty: u64,
-    fill_price: Price,
-) -> Money {
-    let pos_idx = account
-        .positions
-        .iter()
-        .position(|p| p.instrument == instrument_id);
-
-    match pos_idx {
-        Some(idx) => {
-            let mut pos = account.positions[idx].clone();
-            let realized = apply_fill(&mut pos, side, fill_qty, fill_price);
-            pos.realized_pnl = Money::inr(pos.realized_pnl.amount() + realized.amount());
-            account.positions[idx] = pos;
-            realized
-        }
-        None => {
-            let pos = HeldPosition::new(
-                instrument_id,
-                side,
-                Quantity::from_u64(fill_qty),
-                fill_price,
-            );
-            account.positions.push(pos);
-            Money::inr(Decimal::ZERO)
-        }
-    }
-}
-
 /// FIFO-consistency booking for bracket-order exit legs (gap 0012 follow-on,
 /// plan 0005 T12.7): replay a bracket's `PartialExit` + `StopTriggered` exits
-/// through [`apply_fill_to_account`] so the account's realized P&L is booked
+/// through [`AccountState::apply_position_fill`] so the account's realized P&L is booked
 /// against its FIFO cost basis instead of the bracket's single-anchored
 /// `(exit − entry) × qty` audit P&L. When the account already holds earlier
 /// lots in the same instrument, the two can differ — the FIFO booking
@@ -1665,8 +1571,9 @@ pub fn apply_fill_to_account(
 /// (see `crate::oms::BracketOrder::fifo_exits`; the OMS crate feeds
 /// this engine, never the other way around — portfolio is L1 and must not
 /// depend on oms). `side` is the bracket's entry-side position (`Long` for a
-/// buy bracket), so every exit is a closing fill against that side. Each exit
-/// is routed through [`apply_fill_to_account`], which realises P&L against the
+/// buy bracket), so every exit is a closing fill against that side (`Sell` for
+/// `Long`, `Buy` for `Short`). Each exit is routed through
+/// [`AccountState::apply_position_fill`], which realises P&L against the
 /// account's current cost basis; the total realized P&L is returned as exact
 /// `Decimal` `Money`.
 ///
@@ -1683,6 +1590,10 @@ pub fn apply_bracket_exits(
     side: PositionSide,
     exits: &[(Price, Quantity)],
 ) -> Money {
+    let exit_side = match side {
+        PositionSide::Long => OrderSide::Sell,
+        PositionSide::Short => OrderSide::Buy,
+    };
     let mut total = Money::inr(Decimal::ZERO);
     for (price, qty) in exits {
         if qty.value() <= Decimal::ZERO {
@@ -1697,13 +1608,23 @@ pub fn apply_bracket_exits(
         if clamped <= Decimal::ZERO {
             continue;
         }
-        // `apply_fill_to_account` is a whole-share (`u64`) fill API; bracket
-        // legs are whole-share quantities, so the truncating conversion is
-        // exact for every well-formed exit stream.
-        let Some(fill_qty) = clamped.to_u64() else {
+        let Some(updated_at) = account
+            .positions
+            .iter()
+            .find(|p| p.instrument == *instrument && p.side == side)
+            .map(|p| p.updated_at)
+        else {
             continue;
         };
-        let realized = apply_fill_to_account(account, instrument.clone(), side, fill_qty, *price);
+        // The position's own `updated_at` is re-used so no clock is read here.
+        let Ok(fill_qty) = Quantity::try_new(clamped) else {
+            continue;
+        };
+        let Ok(realized) =
+            account.apply_position_fill(instrument, exit_side, fill_qty, *price, updated_at)
+        else {
+            continue;
+        };
         total = Money::inr(total.amount() + realized.amount());
     }
     total

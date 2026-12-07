@@ -1,196 +1,140 @@
-//! External tests for the two real bugs in `apply_fill` (ported from the
-//! `honba-kokoro-portfolio` `tests/apply_fill_tests.rs` per migration guide
-//! Fix 3):
+//! Side-aware position fills via `AccountState::apply_position_fill`
+//! (closes gap 0015: the legacy side-blind `apply_fill` booked a
+//! same-direction fill as a close).
 //!
-//! 1. The `PositionSide::Short` arm was a stub that always returned
-//!    `realized_pnl = 0` regardless of the fill.
-//! 2. The Long "full fill + reverse" branch realized PnL on the overfilled
-//!    quantity (as if it were already closed) but never actually opened the
-//!    new reversed short leg — the position was left at quantity 0 instead
-//!    of flipping side with the correct remaining quantity and entry price.
-//!
-//! These tests exercise the fix: short PnL is now computed symmetrically to
-//! long, and a reversal correctly realizes PnL only on the portion that
-//! closed while opening a new leg on the opposite side for the remainder.
+//! Covers add (re-average), reduce, reverse (flip), short realized PnL, and a
+//! proptest that the net position equals the signed sum of the fills.
 
+use chrono::{DateTime, TimeZone, Utc};
+use proptest::prelude::*;
 use rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId};
-use tantra_ledger::portfolio::{HeldPosition, PositionSide, Price, Quantity, apply_fill};
+use tantra_ledger::portfolio::{AccountState, Currency, OrderSide, PositionSide, Price, Quantity};
 
 fn reliance() -> InstrumentId {
     InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap()
 }
 
-#[test]
-fn test_short_position_realized_pnl_is_computed() {
-    // Short 10 @ 2000. Buy back (fill) 10 @ 1950: price dropped, so the
-    // short should realize a PROFIT of 10 * (2000 - 1950) = 500.
-    let mut pos = HeldPosition::new(
-        reliance(),
-        PositionSide::Short,
-        Quantity::try_new(Decimal::from(10)).unwrap(),
-        Price::from_rupees("2000").unwrap(),
-    );
+fn ts() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 1, 2, 9, 30, 0).unwrap()
+}
 
-    let pnl = apply_fill(
-        &mut pos,
-        PositionSide::Short,
-        10,
-        Price::from_rupees("1950").unwrap(),
-    );
+fn px(s: &str) -> Price {
+    Price::from_rupees(s).unwrap()
+}
 
-    assert_eq!(pnl.amount(), Decimal::from(500));
-    assert_eq!(pos.quantity.value(), Decimal::ZERO);
+fn qty(n: u64) -> Quantity {
+    Quantity::from_u64(n)
+}
+
+fn fresh() -> AccountState {
+    AccountState::new(Currency::Inr, Vec::new())
+}
+
+fn fill(acct: &mut AccountState, side: OrderSide, n: u64, price: &str) -> Decimal {
+    acct.apply_position_fill(&reliance(), side, qty(n), px(price), ts())
+        .unwrap()
+        .amount()
 }
 
 #[test]
-fn test_short_position_partial_close_realized_pnl() {
-    // Short 10 @ 2000. Partial buy-back of 4 @ 1950: profit on 4 units.
-    let mut pos = HeldPosition::new(
-        reliance(),
-        PositionSide::Short,
-        Quantity::try_new(Decimal::from(10)).unwrap(),
-        Price::from_rupees("2000").unwrap(),
-    );
-
-    let pnl = apply_fill(
-        &mut pos,
-        PositionSide::Short,
-        4,
-        Price::from_rupees("1950").unwrap(),
-    );
-
-    // 4 * (2000 - 1950) = 200
-    assert_eq!(pnl.amount(), Decimal::from(200));
-    // Remaining short quantity: 6
-    assert_eq!(pos.quantity.value(), Decimal::from(6));
-    assert_eq!(pos.side, PositionSide::Short);
+fn same_direction_buy_adds_and_reaverages_without_realizing() {
+    let mut a = fresh();
+    assert_eq!(fill(&mut a, OrderSide::Buy, 10, "2000"), Decimal::ZERO);
+    assert_eq!(fill(&mut a, OrderSide::Buy, 10, "2100"), Decimal::ZERO);
+    let p = &a.positions[0];
+    assert_eq!(p.side, PositionSide::Long);
+    assert_eq!(p.quantity.value(), Decimal::from(20));
+    assert_eq!(p.entry_price.value(), Decimal::from(2050));
 }
 
 #[test]
-fn test_short_position_realized_pnl_is_negative_on_loss() {
-    // Short 10 @ 2000. Buy back 10 @ 2050 (price rose): this is a LOSS.
-    let mut pos = HeldPosition::new(
-        reliance(),
-        PositionSide::Short,
-        Quantity::try_new(Decimal::from(10)).unwrap(),
-        Price::from_rupees("2000").unwrap(),
-    );
-
-    let pnl = apply_fill(
-        &mut pos,
-        PositionSide::Short,
-        10,
-        Price::from_rupees("2050").unwrap(),
-    );
-
-    // 10 * (2000 - 2050) = -500: a real loss must show as negative, not be
-    // clamped to zero.
-    assert_eq!(pnl.amount(), Decimal::from(-500));
-}
-
-/// Regression guard for the existing, already-correct Long partial-close
-/// behavior: must remain unchanged by the bug fix.
-#[test]
-fn test_long_position_partial_close_pnl() {
-    let mut pos = HeldPosition::new(
-        reliance(),
-        PositionSide::Long,
-        Quantity::try_new(Decimal::from(10)).unwrap(),
-        Price::from_rupees("2000").unwrap(),
-    );
-
-    let pnl = apply_fill(
-        &mut pos,
-        PositionSide::Long,
-        4,
-        Price::from_rupees("2015").unwrap(),
-    );
-
-    // 4 * (2015 - 2000) = 60
-    assert_eq!(pnl.amount(), Decimal::from(60));
-    assert_eq!(pos.quantity.value(), Decimal::from(6));
-    assert_eq!(pos.side, PositionSide::Long);
+fn sell_reduces_long_and_realizes_pnl() {
+    let mut a = fresh();
+    fill(&mut a, OrderSide::Buy, 10, "2000");
+    let pnl = fill(&mut a, OrderSide::Sell, 4, "2015");
+    assert_eq!(pnl, Decimal::from(60));
+    assert_eq!(a.positions[0].quantity.value(), Decimal::from(6));
+    assert_eq!(a.positions[0].side, PositionSide::Long);
 }
 
 #[test]
-fn test_long_to_short_reversal_opens_new_short_leg() {
-    // Long 10 @ 2000. Fill a SELL of 15 @ 2100: closes the 10 long units
-    // (realizing PnL on 10 units only) and opens a new SHORT leg of 5 units
-    // at the fill price (2100) -- the overfilled remainder.
-    let mut pos = HeldPosition::new(
-        reliance(),
-        PositionSide::Long,
-        Quantity::try_new(Decimal::from(10)).unwrap(),
-        Price::from_rupees("2000").unwrap(),
-    );
-
-    let pnl = apply_fill(
-        &mut pos,
-        PositionSide::Long,
-        15,
-        Price::from_rupees("2100").unwrap(),
-    );
-
-    // Only the closed 10 units are realized: 10 * (2100 - 2000) = 1000.
-    // The other 5 units are NOT realized PnL -- they are the basis of the
-    // new short leg.
-    assert_eq!(pnl.amount(), Decimal::from(1000));
-
-    // The position must have flipped to Short with the remaining 5 units,
-    // entered at the fill price.
-    assert_eq!(pos.side, PositionSide::Short);
-    assert_eq!(pos.quantity.value(), Decimal::from(5));
-    assert_eq!(pos.entry_price.value(), Decimal::from(2100));
+fn full_close_keeps_zero_quantity_position() {
+    let mut a = fresh();
+    fill(&mut a, OrderSide::Buy, 10, "2000");
+    let pnl = fill(&mut a, OrderSide::Sell, 10, "2050");
+    assert_eq!(pnl, Decimal::from(500));
+    assert_eq!(a.positions[0].quantity.value(), Decimal::ZERO);
 }
 
 #[test]
-fn test_short_to_long_reversal_symmetric_case() {
-    // Short 10 @ 2000. Fill a BUY of 15 @ 1900: closes the 10 short units
-    // (realizing profit on 10 units, since price fell) and opens a new LONG
-    // leg of 5 units at the fill price (1900).
-    let mut pos = HeldPosition::new(
-        reliance(),
-        PositionSide::Short,
-        Quantity::try_new(Decimal::from(10)).unwrap(),
-        Price::from_rupees("2000").unwrap(),
-    );
-
-    let pnl = apply_fill(
-        &mut pos,
-        PositionSide::Short,
-        15,
-        Price::from_rupees("1900").unwrap(),
-    );
-
-    // Closed 10 units: 10 * (2000 - 1900) = 1000.
-    assert_eq!(pnl.amount(), Decimal::from(1000));
-
-    assert_eq!(pos.side, PositionSide::Long);
-    assert_eq!(pos.quantity.value(), Decimal::from(5));
-    assert_eq!(pos.entry_price.value(), Decimal::from(1900));
+fn long_to_short_reversal_opens_new_leg_at_fill_price() {
+    let mut a = fresh();
+    fill(&mut a, OrderSide::Buy, 10, "2000");
+    let pnl = fill(&mut a, OrderSide::Sell, 15, "2100");
+    assert_eq!(pnl, Decimal::from(1000));
+    let p = &a.positions[0];
+    assert_eq!(p.side, PositionSide::Short);
+    assert_eq!(p.quantity.value(), Decimal::from(5));
+    assert_eq!(p.entry_price.value(), Decimal::from(2100));
 }
 
 #[test]
-fn test_long_full_close_exact_quantity_still_zeroes_out() {
-    // Regression guard: an exact full close (fill_qty == pos.quantity) must
-    // still zero out the position rather than accidentally hitting the
-    // reversal branch.
-    let mut pos = HeldPosition::new(
-        reliance(),
-        PositionSide::Long,
-        Quantity::try_new(Decimal::from(10)).unwrap(),
-        Price::from_rupees("2000").unwrap(),
-    );
+fn short_buyback_profit_partial_and_full() {
+    let mut a = fresh();
+    fill(&mut a, OrderSide::Sell, 10, "2000");
+    assert_eq!(a.positions[0].side, PositionSide::Short);
+    let pnl = fill(&mut a, OrderSide::Buy, 4, "1950");
+    assert_eq!(pnl, Decimal::from(200));
+    assert_eq!(a.positions[0].quantity.value(), Decimal::from(6));
+    let pnl = fill(&mut a, OrderSide::Buy, 6, "1950");
+    assert_eq!(pnl, Decimal::from(300));
+    assert_eq!(a.positions[0].quantity.value(), Decimal::ZERO);
+}
 
-    let pnl = apply_fill(
-        &mut pos,
-        PositionSide::Long,
-        10,
-        Price::from_rupees("2050").unwrap(),
-    );
+#[test]
+fn short_buyback_loss_is_negative() {
+    let mut a = fresh();
+    fill(&mut a, OrderSide::Sell, 10, "2000");
+    let pnl = fill(&mut a, OrderSide::Buy, 10, "2050");
+    assert_eq!(pnl, Decimal::from(-500));
+}
 
-    assert_eq!(pnl.amount(), Decimal::from(500));
-    assert_eq!(pos.quantity.value(), Decimal::ZERO);
-    assert_eq!(pos.side, PositionSide::Long);
+#[test]
+fn short_to_long_reversal_symmetric() {
+    let mut a = fresh();
+    fill(&mut a, OrderSide::Sell, 10, "2000");
+    let pnl = fill(&mut a, OrderSide::Buy, 15, "1900");
+    assert_eq!(pnl, Decimal::from(1000));
+    let p = &a.positions[0];
+    assert_eq!(p.side, PositionSide::Long);
+    assert_eq!(p.quantity.value(), Decimal::from(5));
+    assert_eq!(p.entry_price.value(), Decimal::from(1900));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// For any Buy/Sell sequence the position quantity is |net signed qty|
+    /// and the side follows the sign.
+    #[test]
+    fn net_position_matches_signed_sum(
+        fills in prop::collection::vec((any::<bool>(), 1u64..500u64, 900u64..1_200u64), 1..40),
+    ) {
+        let mut a = fresh();
+        let mut net: i64 = 0;
+        for (is_buy, n, price) in fills {
+            let side = if is_buy { OrderSide::Buy } else { OrderSide::Sell };
+            a.apply_position_fill(&reliance(), side, qty(n), px(&price.to_string()), ts())
+                .unwrap();
+            net += if is_buy { n as i64 } else { -(n as i64) };
+        }
+        let p = &a.positions[0];
+        prop_assert_eq!(p.quantity.value(), Decimal::from(net.unsigned_abs()));
+        if net > 0 {
+            prop_assert_eq!(p.side, PositionSide::Long);
+        } else if net < 0 {
+            prop_assert_eq!(p.side, PositionSide::Short);
+        }
+    }
 }

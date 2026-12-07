@@ -28,4 +28,4 @@ Wrong tax-bucket totals in the tax summary; intraday trades consume delivery cos
 
 ## Related
 
-- Root gap 0020 (time semantics); [0015](0015-apply-fill-ignores-side.md); plan 0006 R3 (u64 quantity and T+1 date from UTC); root plan 0019 P3.1/P3.3 (structure only).
+- Root gap 0020 (time semantics); 0015 (closed, see README); plan 0006 R3 (u64 quantity and T+1 date from UTC); root plan 0019 P3.1/P3.3 (structure only).

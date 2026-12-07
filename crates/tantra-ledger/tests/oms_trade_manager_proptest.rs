@@ -11,7 +11,8 @@ use tantra_core::Price;
 use tantra_core::{
     Bar, BreakevenTrigger, EntryRule, Exchange, InstrumentId, Money, OrderSide, PlanSubject,
     PlannerInputs, Quantity, RiskBudget, SizingMethod, SizingSpec, StopRule, TargetLadder,
-    TargetLeg, TargetTrigger, TradePlan, TradePlanSpec, TradePlanner, TrailRule, TrailSpec,
+    TargetLeg, TargetTrigger, Timeframe, TradePlan, TradePlanSpec, TradePlanner, TrailRule,
+    TrailSpec,
 };
 use tantra_ledger::oms::{TradeManager, TradeSnapshot};
 
@@ -118,6 +119,7 @@ proptest! {
                 close: Price::try_new(price).unwrap(),
                 volume: Quantity::from_u64(0),
                 timestamp: ts(),
+                interval: Timeframe::M1,
             };
             let snapshot = TradeSnapshot {
                 last_price: Price::try_new(price).unwrap(),

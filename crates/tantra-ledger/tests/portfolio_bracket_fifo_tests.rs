@@ -2,7 +2,7 @@
 //!
 //! `apply_bracket_exits` replays a bracket's exit legs (the `PartialExit` +
 //! `StopTriggered` events, normalized to `(price, qty)` tuples) through the
-//! FIFO position engine (`apply_fill_to_account`) so the account's realized
+//! FIFO position engine (`AccountState::apply_position_fill`) so the account's realized
 //! P&L is booked against its FIFO cost basis — which can differ from the
 //! bracket's single-anchored `(exit − entry) × qty` audit P&L when the account
 //! already holds earlier lots in the same instrument.
@@ -13,7 +13,7 @@
 //!   price advantage (oldest-lot-first), and the total differs from the naive
 //!   single-anchor by exactly `(fill − old_entry) × old_qty`.
 //! - (b) an account holding exactly the bracket position (no earlier lots)
-//!   behaves like a manual `apply_fill_to_account` loop and reproduces the
+//!   behaves like a manual `apply_position_fill` loop and reproduces the
 //!   bracket's own naive anchor.
 //! - (c) exit quantities are clamped to the available position (short-flip
 //!   guard): over-exits never drive the position negative or reverse it, and
@@ -21,13 +21,13 @@
 //! - proptest: random exit sequences never drive `AccountState` into negative
 //!   quantities or flip the position side.
 
+use chrono::{TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive;
 use tantra_core::{Exchange, InstrumentId};
 use tantra_ledger::portfolio::{
-    AccountState, Currency, HeldPosition, Money, PositionSide, Price, Quantity,
-    apply_bracket_exits, apply_fill_to_account,
+    AccountState, Currency, HeldPosition, Money, OrderSide, PositionSide, Price, Quantity,
+    apply_bracket_exits,
 };
 
 fn reliance() -> InstrumentId {
@@ -96,7 +96,7 @@ fn test_fifo_booked_against_oldest_lot_before_bracket_anchor() {
 }
 
 /// Scenario (b): an account holding exactly the bracket's position — no other
-/// or earlier lots — behaves like a manual `apply_fill_to_account` loop, and
+/// or earlier lots — behaves like a manual `apply_position_fill` loop, and
 /// reproduces the bracket's own naive single-anchor P&L exactly (FIFO ==
 /// anchor when the bracket lot is the only lot).
 #[test]
@@ -126,13 +126,15 @@ fn test_bracket_only_account_matches_naive_anchor_and_manual_loop() {
     );
     let mut manual_pnl = Money::inr(Decimal::ZERO);
     for (price, qty) in exits {
-        let realized = apply_fill_to_account(
-            &mut manual,
-            reliance(),
-            PositionSide::Long,
-            qty.value().to_u64().expect("whole shares"),
-            price,
-        );
+        let realized = manual
+            .apply_position_fill(
+                &reliance(),
+                OrderSide::Sell, // Long entry -> Sell exit
+                qty,
+                price,
+                Utc.with_ymd_and_hms(2026, 1, 2, 9, 30, 0).unwrap(),
+            )
+            .expect("valid exit fill");
         manual_pnl = Money::inr(manual_pnl.amount() + realized.amount());
     }
 
@@ -183,7 +185,7 @@ fn test_exit_quantity_clamped_to_available_position_never_flips() {
 
 /// Scenario (c): on an account with no position in the instrument, every exit
 /// is clamped to zero — a safe no-op that creates no position and realises no
-/// P&L (unlike a bare `apply_fill_to_account` call, which would open one).
+/// P&L (unlike a bare `apply_position_fill` call, which would open one).
 #[test]
 fn test_empty_account_is_safe_noop() {
     let mut account = AccountState::new(Currency::Inr, Vec::new());

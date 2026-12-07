@@ -107,6 +107,7 @@ fn ladder() -> TargetLadder {
 
 fn bar(open: &str, high: &str, low: &str, close: &str) -> Bar {
     Bar {
+        interval: Timeframe::M1,
         instrument: instrument(),
         open: price(open),
         high: price(high),

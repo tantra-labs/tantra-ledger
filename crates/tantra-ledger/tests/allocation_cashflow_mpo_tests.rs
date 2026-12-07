@@ -91,7 +91,11 @@ impl FeeSchedulePort for ForeignCurrencyFee {
 fn schedule(initial: &str, amount: &str, n: u16) -> CashFlowSchedule {
     CashFlowSchedule::try_new(CashFlowScheduleParts {
         initial_capital: Money::inr(d(initial)),
-        periodic_amount: Money::inr(d(amount)),
+        periodic_amount: Some(Money::inr(d(amount))),
+        sizing: None,
+        max_installments: None,
+        contribution_end_date: None,
+        rebalance_after_sip: false,
         cadence: ContributionCadence::MonthlyIstDay { day: 5 },
         installments: n,
         start_date_ist: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),

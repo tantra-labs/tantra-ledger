@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use tantra_core::{
-    AccumulationFlag, AccumulationKind, MarginalCorrelation, OrderSide, PortfolioImpactDelta,
-    PortfolioImpactDeltaParts, Sector, SectorWeight,
+    AccumulationFlag, AccumulationKind, InstrumentWeight, MarginalCorrelation, OrderSide,
+    PortfolioImpactDelta, PortfolioImpactDeltaParts, Sector, SectorWeight,
 };
 
 use super::{AllocationError, InstrumentId, Money, Price, Quantity};
@@ -444,6 +444,17 @@ fn flags(
     out
 }
 
+fn instrument_weights(snapshot: &ConcentrationSnapshot) -> Vec<InstrumentWeight> {
+    snapshot
+        .weights
+        .iter()
+        .map(|(instrument, weight)| InstrumentWeight {
+            instrument: instrument.clone(),
+            weight: *weight,
+        })
+        .collect()
+}
+
 /// Computes the before / after concentration of `current` under
 /// `proposed_trades`, with marginal correlations (when `cov` is given) and
 /// accumulation flags (a limit is flagged when breached *and* the trade
@@ -478,6 +489,8 @@ pub fn compute_impact_delta(
         max_single_weight_after: after.max_single_weight,
         sector_weights_before: before.sector_weights.clone(),
         sector_weights_after: after.sector_weights.clone(),
+        instrument_weights_before: instrument_weights(&before),
+        instrument_weights_after: instrument_weights(&after),
         marginal_correlations: correlations,
         single_point_accumulation_flags: flags(&before, &after, limits),
     })

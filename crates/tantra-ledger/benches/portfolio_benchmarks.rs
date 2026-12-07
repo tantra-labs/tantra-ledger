@@ -4,13 +4,13 @@
 //! - FIFO tax-lot fill match: < 80 ns
 //! - Full portfolio MTM revaluation (100 active positions): < 5 μs
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, TimeZone, Utc};
 use divan::{Bencher, black_box};
 use rust_decimal::Decimal;
 use tantra_core::{Currency, Exchange, InstrumentId};
 use tantra_ledger::portfolio::{
-    AccountState, HeldPosition, Marks, PortfolioState, PositionSide, Price, Quantity, TaxSummary,
-    adjust_for_split, apply_fill_to_account, compute_capital_gains,
+    AccountState, HeldPosition, Marks, OrderSide, PortfolioState, PositionSide, Price, Quantity,
+    TaxSummary, adjust_for_split, compute_capital_gains,
 };
 
 fn main() {
@@ -39,14 +39,20 @@ fn fifo_taxlot_fill_match(bencher: Bencher) {
         .positions
         .push(pos);
 
+    let fill_ts = Utc.with_ymd_and_hms(2026, 6, 1, 9, 15, 0).unwrap();
     bencher.bench_local(|| {
-        let pnl = apply_fill_to_account(
-            portfolio.accounts.get_mut("bench").unwrap(),
-            id.clone(),
-            PositionSide::Long,
-            10,
-            Price::from_rupees("2015").unwrap(),
-        );
+        let pnl = portfolio
+            .accounts
+            .get_mut("bench")
+            .unwrap()
+            .apply_position_fill(
+                &id,
+                OrderSide::Sell,
+                Quantity::from_u64(10),
+                Price::from_rupees("2015").unwrap(),
+                fill_ts,
+            )
+            .unwrap();
         black_box(pnl);
     });
 }

@@ -12,7 +12,7 @@
 
 ## Why
 
-Positions with non-integral quantities leak into `Quantity` consumers that expect whole shares (e.g. the runtime `u64` casts in [0015](0015-apply-fill-ignores-side.md)), and basis dust accumulates in the journal when realized P&L is posted. Confidence is medium: the exchange rounding rule per action type must be confirmed with the corporate-action provider.
+Positions with non-integral quantities leak into `Quantity` consumers that expect whole shares (e.g. the runtime `u64` casts in 0015 (closed, see README)), and basis dust accumulates in the journal when realized P&L is posted. Confidence is medium: the exchange rounding rule per action type must be confirmed with the corporate-action provider.
 
 ## How to close it
 
@@ -24,4 +24,4 @@ Positions with non-integral quantities leak into `Quantity` consumers that expec
 
 ## Related
 
-- [0014 (closed)](README.md#closed-gaps) (same functions; land first), [0015](0015-apply-fill-ignores-side.md); root gap 0019 (corporate-action single source).
+- [0014 (closed)](README.md#closed-gaps) (same functions; land first), 0015 (closed, see README); root gap 0019 (corporate-action single source).

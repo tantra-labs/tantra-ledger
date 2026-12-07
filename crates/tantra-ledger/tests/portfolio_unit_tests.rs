@@ -11,9 +11,9 @@ use rust_decimal::Decimal;
 use tantra_core::{Currency, Exchange, InstrumentId, Money};
 use tantra_ledger::portfolio::{
     AccountState, CapitalGainType, ClearingCalendar, CorporateAction, DematHoldings, Fill,
-    HeldPosition, Marks, PortfolioState, PositionSide, Price, Product, Quantity, SettlementEngine,
-    TaxSummary, Trade, adjust_for_bonus, adjust_for_split, apply_fill_to_account,
-    compute_capital_gains, record_dividend, settle_trades, value,
+    HeldPosition, Marks, OrderSide, PortfolioState, PositionSide, Price, Product, Quantity,
+    SettlementEngine, TaxSummary, Trade, adjust_for_bonus, adjust_for_split, compute_capital_gains,
+    record_dividend, settle_trades, value,
 };
 
 fn reliance() -> InstrumentId {
@@ -47,13 +47,18 @@ fn test_fill_reduces_long() {
     let mut state = single_account_state("acct1", acc);
 
     // Fill 4 units at 2015 - should reduce position to 6 and realize PnL
-    let pnl = apply_fill_to_account(
-        state.accounts.get_mut("acct1").unwrap(),
-        id,
-        PositionSide::Long,
-        4,
-        Price::from_rupees("2015").unwrap(),
-    );
+    let pnl = state
+        .accounts
+        .get_mut("acct1")
+        .unwrap()
+        .apply_position_fill(
+            &id,
+            OrderSide::Sell,
+            Quantity::from_u64(4),
+            Price::from_rupees("2015").unwrap(),
+            fixed_timestamp(),
+        )
+        .unwrap();
     assert!(pnl.amount() > Decimal::from(0)); // 4 * (2015 - 2000) = 60 INR
     // Position should now have 6 units
     let pos = &state.accounts["acct1"].positions[0];
@@ -74,13 +79,18 @@ fn test_fill_full_close_long() {
     let mut state = single_account_state("acct1", acc);
 
     // Fill 10 units at 2050 - should close position fully and realize PnL
-    let pnl = apply_fill_to_account(
-        state.accounts.get_mut("acct1").unwrap(),
-        id,
-        PositionSide::Long,
-        10,
-        Price::from_rupees("2050").unwrap(),
-    );
+    let pnl = state
+        .accounts
+        .get_mut("acct1")
+        .unwrap()
+        .apply_position_fill(
+            &id,
+            OrderSide::Sell,
+            Quantity::from_u64(10),
+            Price::from_rupees("2050").unwrap(),
+            fixed_timestamp(),
+        )
+        .unwrap();
     assert!(pnl.amount() > Decimal::from(0)); // 10 * (2050 - 2000) = 500 INR
     // Position should now have 0 units
     let pos = &state.accounts["acct1"].positions[0];
