@@ -194,13 +194,75 @@ impl From<String> for AccountCode {
 
 /// A balanced double-entry journal transaction.
 /// Every transaction has equal total debits and credits across the chart of accounts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Transaction {
     pub id: String,
     pub timestamp: DateTime<Utc>,
+    #[serde(with = "decimal_map")]
     pub debits: BTreeMap<AccountCode, Decimal>,
+    #[serde(with = "decimal_map")]
     pub credits: BTreeMap<AccountCode, Decimal>,
     pub description: String,
+}
+
+/// Wire encoding for leg amounts: normalized canonical decimal strings.
+mod decimal_map {
+    use super::AccountCode;
+    use rust_decimal::Decimal;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(
+        map: &BTreeMap<AccountCode, Decimal>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let encoded: BTreeMap<&AccountCode, String> = map
+            .iter()
+            .map(|(k, v)| (k, v.normalize().to_string()))
+            .collect();
+        encoded.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<AccountCode, Decimal>, D::Error> {
+        let raw = BTreeMap::<AccountCode, String>::deserialize(deserializer)?;
+        raw.into_iter()
+            .map(|(k, v)| {
+                v.parse::<Decimal>()
+                    .map(|d| (k, d))
+                    .map_err(D::Error::custom)
+            })
+            .collect()
+    }
+}
+
+/// Journal event. Single variant today; this enum is the extensibility point
+/// for future ledger facts (reversals, period closes, ...).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LedgerEvent {
+    Posted { transaction: Transaction },
+}
+
+/// Current [`LedgerSnapshot`] schema version.
+pub const LEDGER_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// Durable ledger snapshot. Balances are a projection and are not stored;
+/// they are rebuilt by replaying the transactions through `post`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LedgerSnapshot {
+    pub schema_version: u32,
+    pub transactions: Vec<Transaction>,
+}
+
+/// Errors restoring a ledger from a snapshot or event log.
+#[derive(Debug, Error)]
+pub enum LedgerLogError {
+    #[error("unsupported ledger snapshot schema version {found} (supported: {supported})")]
+    UnsupportedSchemaVersion { found: u32, supported: u32 },
+    #[error("ledger replay failed at entry {index}: {cause}")]
+    Replay { index: usize, cause: String },
 }
 
 impl Transaction {
@@ -276,6 +338,52 @@ impl DoubleEntryLedger {
             ledger.post(tx)?;
         }
         Ok(ledger)
+    }
+
+    /// Apply one journal event (post-through, all invariants re-checked).
+    pub fn apply(&mut self, event: &LedgerEvent) -> Result<(), LedgerError> {
+        match event {
+            LedgerEvent::Posted { transaction } => self.post(transaction.clone()),
+        }
+    }
+
+    /// Rebuild a ledger by replaying events; errors carry the failing index.
+    pub fn from_events(
+        events: impl IntoIterator<Item = LedgerEvent>,
+    ) -> Result<Self, LedgerLogError> {
+        let mut ledger = Self::new();
+        for (index, event) in events.into_iter().enumerate() {
+            ledger.apply(&event).map_err(|e| LedgerLogError::Replay {
+                index,
+                cause: e.to_string(),
+            })?;
+        }
+        Ok(ledger)
+    }
+
+    /// Snapshot the posted transactions (balances are not stored).
+    #[must_use]
+    pub fn to_snapshot(&self) -> LedgerSnapshot {
+        LedgerSnapshot {
+            schema_version: LEDGER_SNAPSHOT_SCHEMA_VERSION,
+            transactions: self.transactions.clone(),
+        }
+    }
+
+    /// Restore from a snapshot, replaying every transaction through `post`.
+    pub fn restore(snapshot: LedgerSnapshot) -> Result<Self, LedgerLogError> {
+        if snapshot.schema_version != LEDGER_SNAPSHOT_SCHEMA_VERSION {
+            return Err(LedgerLogError::UnsupportedSchemaVersion {
+                found: snapshot.schema_version,
+                supported: LEDGER_SNAPSHOT_SCHEMA_VERSION,
+            });
+        }
+        Self::from_events(
+            snapshot
+                .transactions
+                .into_iter()
+                .map(|transaction| LedgerEvent::Posted { transaction }),
+        )
     }
 
     /// Debit-side balances per account.

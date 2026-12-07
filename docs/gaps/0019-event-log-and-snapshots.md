@@ -28,3 +28,15 @@
 
 - [0016](0016-oms-typestate-transitions.md), [0018](0018-journal-invariants-and-chart-of-accounts.md), [0014 (closed)](README.md#closed-gaps) (applied-action ids), [0022](0022-bounded-state-and-snapshots.md).
 - Root plan 0022 (deployment architecture), root gap 0023 (tamper-evident audit trail). Root plan 0019 only lists unwired crates.
+
+## Done
+
+- **OMS** (`30e91d9`): `OrderEvent`/`OrderEntry` serde, `OrderLogRecord`, versioned `OrderBookSnapshot` (`to_snapshot`/`restore`), `OrderStateMachine::from_events`, golden `tests/golden/oms_event_log_v1.json`, proptest replay == live.
+- **Journal**: `Transaction` serde (canonical string decimals), `LedgerEvent`, versioned `LedgerSnapshot` (balances are a projection), `DoubleEntryLedger::{apply, from_events, to_snapshot, restore}`.
+
+## Remaining
+
+1. `AccountState`/`PortfolioState`/`DematHoldings`/`ClearingCalendar`: `PortfolioEvent`, serde, versioned snapshot/restore (needs serde on `HeldPosition`, `TaxLot` aggregates).
+2. Repository `save_*` `expected_version` + produce `ConcurrencyConflict`.
+3. Persistence implementation in `tantra-runtime-persistence` and replacing `PortfolioActor.fills_history` clones (consumer work, other repo).
+4. `cancel_requested` is now in `OrderBookSnapshot`; runtime restore (`oms_restore.rs`) should migrate to `OrderStateMachine::restore`.
