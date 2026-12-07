@@ -178,6 +178,28 @@ impl JournalTransaction {
     }
 }
 
+/// Monotonic per-record version for optimistic concurrency: `0` means the
+/// record does not exist yet; every successful save increments it by one.
+pub type RecordVersion = u64;
+
+fn versioning_unsupported() -> DomainError {
+    DomainError::Storage("optimistic concurrency is not supported by this repository".into())
+}
+
+fn check_expected(
+    what: &str,
+    current: RecordVersion,
+    expected: RecordVersion,
+) -> Result<(), DomainError> {
+    if current == expected {
+        Ok(())
+    } else {
+        Err(DomainError::ConcurrencyConflict(format!(
+            "{what}: expected version {expected}, current is {current}"
+        )))
+    }
+}
+
 // ——————————————————————————————————————————————————————————————————————————
 // Pure Domain Repository Traits (Dependency Inversion)
 // ——————————————————————————————————————————————————————————————————————————
@@ -190,6 +212,24 @@ pub trait OrderRepository: Send + Sync {
     /// Save or update an order record idempotently.
     fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError>;
 
+    /// Current [`RecordVersion`] of an order (`0` when absent). Repositories
+    /// without optimistic concurrency return `DomainError::Storage`.
+    fn order_version(&self, _id: &ClientOrderId) -> Result<RecordVersion, DomainError> {
+        Err(versioning_unsupported())
+    }
+
+    /// Save only if the stored version equals `expected_version`; returns the
+    /// new version, or `DomainError::ConcurrencyConflict` leaving state
+    /// untouched. Repositories without optimistic concurrency fail explicitly
+    /// with `DomainError::Storage` (never silently degrade to a blind write).
+    fn save_order_expecting(
+        &mut self,
+        _record: &OrderRecord,
+        _expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        Err(versioning_unsupported())
+    }
+
     /// List all currently active (unfilled / partially filled) orders for a given algo ID.
     fn list_active_orders(&self, algo_id: &AlgoId) -> Result<Vec<OrderRecord>, DomainError>;
 }
@@ -201,6 +241,20 @@ pub trait AccountRepository: Send + Sync {
 
     /// Save or update an account record idempotently.
     fn save_account(&mut self, account: &AccountRecord) -> Result<(), DomainError>;
+
+    /// Current [`RecordVersion`] of an account (`0` when absent).
+    fn account_version(&self, _id: &AccountId) -> Result<RecordVersion, DomainError> {
+        Err(versioning_unsupported())
+    }
+
+    /// Version-checked save; see [`OrderRepository::save_order_expecting`].
+    fn save_account_expecting(
+        &mut self,
+        _account: &AccountRecord,
+        _expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        Err(versioning_unsupported())
+    }
 
     /// List all registered trading accounts.
     fn list_accounts(&self) -> Result<Vec<AccountRecord>, DomainError>;
@@ -239,6 +293,7 @@ pub trait LedgerRepository: Send + Sync {
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryOrderRepository {
     orders: HashMap<ClientOrderId, OrderRecord>,
+    versions: HashMap<ClientOrderId, RecordVersion>,
 }
 
 impl InMemoryOrderRepository {
@@ -254,7 +309,27 @@ impl OrderRepository for InMemoryOrderRepository {
 
     fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError> {
         self.orders.insert(record.client_order_id, record.clone());
+        *self.versions.entry(record.client_order_id).or_insert(0) += 1;
         Ok(())
+    }
+
+    fn order_version(&self, id: &ClientOrderId) -> Result<RecordVersion, DomainError> {
+        Ok(self.versions.get(id).copied().unwrap_or(0))
+    }
+
+    fn save_order_expecting(
+        &mut self,
+        record: &OrderRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        let current = self.order_version(&record.client_order_id)?;
+        check_expected(
+            &format!("order {}", record.client_order_id),
+            current,
+            expected_version,
+        )?;
+        self.save_order(record)?;
+        self.order_version(&record.client_order_id)
     }
 
     fn list_active_orders(&self, algo_id: &AlgoId) -> Result<Vec<OrderRecord>, DomainError> {
@@ -273,6 +348,7 @@ impl OrderRepository for InMemoryOrderRepository {
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryAccountRepository {
     accounts: HashMap<AccountId, AccountRecord>,
+    versions: HashMap<AccountId, RecordVersion>,
 }
 
 impl InMemoryAccountRepository {
@@ -289,7 +365,27 @@ impl AccountRepository for InMemoryAccountRepository {
     fn save_account(&mut self, account: &AccountRecord) -> Result<(), DomainError> {
         self.accounts
             .insert(account.account_id.clone(), account.clone());
+        *self.versions.entry(account.account_id.clone()).or_insert(0) += 1;
         Ok(())
+    }
+
+    fn account_version(&self, id: &AccountId) -> Result<RecordVersion, DomainError> {
+        Ok(self.versions.get(id).copied().unwrap_or(0))
+    }
+
+    fn save_account_expecting(
+        &mut self,
+        account: &AccountRecord,
+        expected_version: RecordVersion,
+    ) -> Result<RecordVersion, DomainError> {
+        let current = self.account_version(&account.account_id)?;
+        check_expected(
+            &format!("account {}", account.account_id),
+            current,
+            expected_version,
+        )?;
+        self.save_account(account)?;
+        self.account_version(&account.account_id)
     }
 
     fn list_accounts(&self) -> Result<Vec<AccountRecord>, DomainError> {

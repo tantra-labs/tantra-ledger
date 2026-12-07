@@ -36,8 +36,9 @@
 
 - **Portfolio**: serde on `HeldPosition`/`AccountState`/`PortfolioState`; `PortfolioEvent`, `PortfolioState::{apply, from_events, to_snapshot, restore}` with `PortfolioBookSnapshot`; versioned `DematSnapshot` and `CalendarSnapshot`; golden `tests/golden/portfolio_event_log_v1.json`, proptest replay == live.
 
+- **Repository versioning**: `RecordVersion`; additive `OrderRepository::{order_version, save_order_expecting}` and `AccountRepository::{account_version, save_account_expecting}` produce `ConcurrencyConflict` in the in-memory repos. Trait defaults return `DomainError::Storage` so existing external implementors (`SharedLedger`, Sqlx stores) keep compiling but cannot silently skip the check. Lots (append-only) and ledger (tx-id idempotent) are intentionally unversioned.
+
 ## Remaining
 
-1. Repository `save_*` `expected_version` + produce `ConcurrencyConflict`.
-2. Persistence implementation in `tantra-runtime-persistence` and replacing `PortfolioActor.fills_history` clones (consumer work, other repo).
-3. `cancel_requested` is now in `OrderBookSnapshot`; runtime restore (`oms_restore.rs`) should migrate to `OrderStateMachine::restore`.
+1. Persistence implementation in `tantra-runtime-persistence` and replacing `PortfolioActor.fills_history` clones (consumer work, other repo): implement the `*_expecting` methods in the Sqlx stores and `SharedLedger`.
+2. `cancel_requested` is now in `OrderBookSnapshot`; runtime restore (`oms_restore.rs`) should migrate to `OrderStateMachine::restore`.

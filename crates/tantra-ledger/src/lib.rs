@@ -33,7 +33,7 @@ pub use repository::{
     AccountCode, AccountRecord, AccountRepository, DomainError, InMemoryAccountRepository,
     InMemoryLedgerRepository, InMemoryOrderRepository, InMemoryPositionRepository,
     JournalTransaction, LedgerRepository, OrderRecord, OrderRepository, PositionRecord,
-    PositionRepository, PostingEntry, PostingSide,
+    PositionRepository, PostingEntry, PostingSide, RecordVersion,
 };
 pub use sizing::{Portfolio, evaluate_risk_budget};
 
