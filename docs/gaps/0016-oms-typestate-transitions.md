@@ -28,3 +28,15 @@ Cancel-vs-fill races cannot be represented: a cancel sent while a fill is in fli
 
 - 0017 (closed `8e7c7c9`: `process_fill(&FillReport)`), [0019](0019-event-log-and-snapshots.md) (`OrderEvent` is the same event type).
 - Closed gap 0011 (OMS context wiring) and closed gap 0012 (bracket lifecycle) touch the same crate.
+
+## Done
+
+- Slice A (`5ad5967`): all mutators drive `transition()`; `expire_order`; `cancel_requested` flag; `FillOutcome::LateFill` for fills after cancel/expiry.
+- Slice B: `OrderEvent` + `Transition` + `OrderStateMachine::apply` single entry point; proptest over random event interleavings (`tests/oms_event_apply_tests.rs`: `filled <= target`, terminal states absorbing, only legal edges, replayed fill ids never double-count).
+
+## Remaining
+
+- (a) Make `OrderEntry` fields private with accessors. Blocked on `tantra-runtime-persistence/src/oms_restore.rs:194` building `OrderEntry` by literal and on runtime readers; needs a validated `OrderEntry::restore(..)` constructor plus a runtime migration.
+- (b) `tantra-runtime-actors/src/execution.rs` (~lines 181/205) must handle `FillOutcome::LateFill`.
+- (c) `OrderEvent::ReplaceRequested` / `ReplaceAcked`.
+- (d) `cancel_requested` is not persisted until gap 0019 (event log and snapshots).

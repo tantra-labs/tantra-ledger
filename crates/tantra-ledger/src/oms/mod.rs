@@ -342,6 +342,38 @@ pub enum FillOutcome {
     },
 }
 
+/// Lifecycle event applied to an order through [`OrderStateMachine::apply`].
+///
+/// `ReplaceRequested`/`ReplaceAcked` are deferred (gap 0016, Remaining).
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrderEvent {
+    /// Broker acknowledged the order (`PendingNew -> New`; idempotent).
+    Ack,
+    /// Broker rejected the order.
+    Reject,
+    /// Execution report; deduped by fill id, may be a late fill after cancel.
+    Fill(Box<FillReport>),
+    /// Cancel was sent to the broker; state is unchanged, fills stay accepted.
+    CancelRequested,
+    /// Broker confirmed the cancel (`-> Cancelled`).
+    CancelAcked,
+    /// Broker refused the cancel; the order stays live.
+    CancelRejected,
+    /// The order expired at the venue.
+    Expire,
+}
+
+/// Result of [`OrderStateMachine::apply`]: the state edge taken.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transition {
+    /// State before the event.
+    pub from: OrderStatus,
+    /// State after the event (equal to `from` for no-op events).
+    pub to: OrderStatus,
+    /// Fill accounting outcome; `Some` only for [`OrderEvent::Fill`].
+    pub fill: Option<FillOutcome>,
+}
+
 impl OrderEntry {
     /// Convenience for constructing a fresh (unfilled) entry.
     #[allow(clippy::too_many_arguments)]
@@ -419,6 +451,49 @@ impl Default for OrderStateMachine {
 }
 
 impl OrderStateMachine {
+    /// Apply a lifecycle `event` to `client_order_id`, dispatching to the
+    /// dedicated mutators (all of which drive `transition()`).
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] for an unknown id,
+    /// [`OrderError::InvalidParameters`] when a `Fill` names a different order
+    /// than `client_order_id`, plus whatever the dispatched mutator returns.
+    pub fn apply(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        event: &OrderEvent,
+        now: DateTime<Utc>,
+    ) -> Result<Transition, OrderError> {
+        let from = self
+            .get_state(client_order_id)
+            .ok_or(OrderError::OrderNotFound(*client_order_id))?;
+        let mut fill = None;
+        match event {
+            OrderEvent::Ack => {
+                self.acknowledge_order(client_order_id, now)?;
+            }
+            OrderEvent::Reject => {
+                self.reject_order(client_order_id, now)?;
+            }
+            OrderEvent::Fill(report) => {
+                if report.client_order_id != *client_order_id {
+                    return Err(OrderError::InvalidParameters);
+                }
+                fill = Some(self.process_fill(report.as_ref(), now)?);
+            }
+            OrderEvent::CancelRequested => self.request_cancel(client_order_id, now)?,
+            OrderEvent::CancelAcked => {
+                self.cancel_acked(client_order_id, now)?;
+            }
+            OrderEvent::CancelRejected => self.cancel_rejected(client_order_id)?,
+            OrderEvent::Expire => {
+                self.expire_order(client_order_id, now)?;
+            }
+        }
+        let to = self.get_state(client_order_id).unwrap_or(from);
+        Ok(Transition { from, to, fill })
+    }
+
     /// Create a new order state machine.
     #[must_use]
     pub const fn new() -> Self {
