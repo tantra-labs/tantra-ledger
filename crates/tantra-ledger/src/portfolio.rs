@@ -40,7 +40,8 @@ pub use tantra_core::{Currency, InstrumentId, Money, OrderSide, PositionSide, Pr
 
 /// Indian clearing calendar for NSE/BSE trading and settlement holidays.
 /// Determines valid trading days and settlement days (T+1).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(into = "CalendarSnapshot", try_from = "CalendarSnapshot")]
 pub struct ClearingCalendar {
     /// Trading holidays (non-business days when markets are closed)
     trading_holidays: HashMap<i32, Vec<NaiveDate>>,
@@ -162,7 +163,7 @@ pub struct SettlementInstruction {
 }
 
 /// Unsettled position tracking (securities pending Demat credit/debit).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UnsettledPosition {
     pub instrument: InstrumentId,
     pub side: PositionSide,
@@ -172,7 +173,8 @@ pub struct UnsettledPosition {
 }
 
 /// Demat holding state: free (available) vs blocked (pending settlement).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(into = "DematSnapshot", try_from = "DematSnapshot")]
 pub struct DematHoldings {
     /// Free holdings available for trading/transfer
     pub free: HashMap<InstrumentId, Quantity>,
@@ -439,7 +441,7 @@ pub struct Fill {
 /// through [`AccountState::match_lots`] and `updated_at` records the last
 /// transition time *injected by the caller* — never minted internally, so the
 /// same fill stream replays byte-identically.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeldPosition {
     pub instrument: InstrumentId,
     pub side: PositionSide,
@@ -993,7 +995,7 @@ pub fn apply_corporate_actions_to_account(
 }
 
 /// State of a multi-account portfolio.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PortfolioState {
     pub accounts: BTreeMap<String, AccountState>,
     pub base_currency: Currency,
@@ -1021,7 +1023,7 @@ pub enum AccountFillError {
 
 /// Per-account aggregate state: cash, held positions, the canonical FIFO
 /// tax-lot book, and the set of applied corporate actions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountState {
     pub cash: Money,
     pub positions: Vec<HeldPosition>,
@@ -1916,4 +1918,329 @@ struct PositionFillPlan {
     quantity: Quantity,
     entry: Price,
     pnl: Decimal,
+}
+
+// ---------------------------------------------------------------------------
+// Event log, versioned snapshots (gap 0019 "Remaining #1")
+// ---------------------------------------------------------------------------
+
+/// Current [`PortfolioBookSnapshot`] schema version.
+pub const PORTFOLIO_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+/// Current [`DematSnapshot`] schema version.
+pub const DEMAT_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+/// Current [`CalendarSnapshot`] schema version.
+pub const CALENDAR_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// Errors applying portfolio events or restoring portfolio snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PortfolioLogError {
+    /// Snapshot written by an unsupported schema version.
+    #[error("unsupported snapshot schema version {found} (supported: {supported})")]
+    UnsupportedSchemaVersion { found: u32, supported: u32 },
+    /// An event at `index` failed to replay.
+    #[error("replay failed at event {index}: {cause}")]
+    Replay {
+        index: usize,
+        cause: Box<PortfolioLogError>,
+    },
+    /// `AccountOpened` for an account that already exists.
+    #[error("account already exists: {0}")]
+    AccountExists(String),
+    /// Event references an account that was never opened.
+    #[error("unknown account: {0}")]
+    UnknownAccount(String),
+    /// Currency of an event does not match the account / book currency.
+    #[error("currency mismatch: {0}")]
+    CurrencyMismatch(String),
+    /// A fill failed to apply.
+    #[error("fill rejected: {0}")]
+    Fill(#[from] AccountFillError),
+}
+
+/// A state-changing fact on the portfolio book. Every timestamp is injected by
+/// the caller; replaying the same events yields byte-identical state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PortfolioEvent {
+    AccountOpened {
+        account_id: String,
+        currency: Currency,
+    },
+    OrderFillApplied {
+        account_id: String,
+        instrument: InstrumentId,
+        side: OrderSide,
+        quantity: Quantity,
+        price: Price,
+        fee: Money,
+        timestamp: DateTime<Utc>,
+    },
+    PositionFillApplied {
+        account_id: String,
+        instrument: InstrumentId,
+        side: OrderSide,
+        quantity: Quantity,
+        price: Price,
+        timestamp: DateTime<Utc>,
+    },
+    LotRecorded {
+        account_id: String,
+        lot: TaxLot,
+    },
+    LotsMatched {
+        account_id: String,
+        fill: LotFill,
+    },
+    CorporateActionApplied {
+        account_id: String,
+        action: CorporateAction,
+        as_of: NaiveDate,
+    },
+    CashAdjusted {
+        account_id: String,
+        delta: Money,
+        timestamp: DateTime<Utc>,
+    },
+}
+
+/// Versioned, deterministic snapshot of the portfolio book (not the valuation
+/// [`PortfolioSnapshot`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortfolioBookSnapshot {
+    pub schema_version: u32,
+    pub base_currency: Currency,
+    pub accounts: BTreeMap<String, AccountState>,
+}
+
+impl PortfolioState {
+    /// Apply one event. On error the state is left unchanged.
+    pub fn apply(&mut self, event: &PortfolioEvent) -> Result<(), PortfolioLogError> {
+        fn acct<'a>(
+            s: &'a mut PortfolioState,
+            id: &str,
+        ) -> Result<&'a mut AccountState, PortfolioLogError> {
+            s.accounts
+                .get_mut(id)
+                .ok_or_else(|| PortfolioLogError::UnknownAccount(id.to_string()))
+        }
+        match event {
+            PortfolioEvent::AccountOpened {
+                account_id,
+                currency,
+            } => {
+                if self.accounts.contains_key(account_id) {
+                    return Err(PortfolioLogError::AccountExists(account_id.clone()));
+                }
+                self.accounts
+                    .insert(account_id.clone(), AccountState::new(*currency, Vec::new()));
+            }
+            PortfolioEvent::OrderFillApplied {
+                account_id,
+                instrument,
+                side,
+                quantity,
+                price,
+                fee,
+                timestamp,
+            } => {
+                acct(self, account_id)?
+                    .apply_order_fill(instrument, *side, *quantity, *price, *fee, *timestamp)?;
+            }
+            PortfolioEvent::PositionFillApplied {
+                account_id,
+                instrument,
+                side,
+                quantity,
+                price,
+                timestamp,
+            } => {
+                acct(self, account_id)?
+                    .apply_position_fill(instrument, *side, *quantity, *price, *timestamp)?;
+            }
+            PortfolioEvent::LotRecorded { account_id, lot } => {
+                acct(self, account_id)?.record_lot(lot);
+            }
+            PortfolioEvent::LotsMatched { account_id, fill } => {
+                acct(self, account_id)?.match_lots(fill);
+            }
+            PortfolioEvent::CorporateActionApplied {
+                account_id,
+                action,
+                as_of,
+            } => {
+                acct(self, account_id)?
+                    .apply_corporate_actions_to_lots(std::slice::from_ref(action), *as_of);
+            }
+            PortfolioEvent::CashAdjusted {
+                account_id, delta, ..
+            } => {
+                let a = acct(self, account_id)?;
+                if delta.currency() != a.cash.currency() {
+                    return Err(PortfolioLogError::CurrencyMismatch(account_id.clone()));
+                }
+                a.cash = Money::new(a.cash.amount() + delta.amount(), a.cash.currency());
+            }
+        }
+        Ok(())
+    }
+
+    /// Rebuild a book by replaying `events` onto an empty book.
+    pub fn from_events(
+        base_currency: Currency,
+        events: impl IntoIterator<Item = PortfolioEvent>,
+    ) -> Result<Self, PortfolioLogError> {
+        let mut state = Self::new(base_currency);
+        for (index, event) in events.into_iter().enumerate() {
+            state
+                .apply(&event)
+                .map_err(|cause| PortfolioLogError::Replay {
+                    index,
+                    cause: Box::new(cause),
+                })?;
+        }
+        Ok(state)
+    }
+
+    /// Versioned snapshot of the book.
+    pub fn to_snapshot(&self) -> PortfolioBookSnapshot {
+        PortfolioBookSnapshot {
+            schema_version: PORTFOLIO_SNAPSHOT_SCHEMA_VERSION,
+            base_currency: self.base_currency,
+            accounts: self.accounts.clone(),
+        }
+    }
+
+    /// Restore a book from a snapshot, rejecting unsupported versions.
+    pub fn restore(snapshot: PortfolioBookSnapshot) -> Result<Self, PortfolioLogError> {
+        if snapshot.schema_version != PORTFOLIO_SNAPSHOT_SCHEMA_VERSION {
+            return Err(PortfolioLogError::UnsupportedSchemaVersion {
+                found: snapshot.schema_version,
+                supported: PORTFOLIO_SNAPSHOT_SCHEMA_VERSION,
+            });
+        }
+        Ok(Self {
+            accounts: snapshot.accounts,
+            base_currency: snapshot.base_currency,
+        })
+    }
+}
+
+/// Versioned deterministic snapshot of [`DematHoldings`] (maps become vectors
+/// sorted by instrument).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DematSnapshot {
+    pub schema_version: u32,
+    pub free: Vec<(InstrumentId, Quantity)>,
+    pub blocked: Vec<(InstrumentId, Quantity)>,
+    pub unsettled_receivables: Vec<UnsettledPosition>,
+    pub unsettled_payables: Vec<UnsettledPosition>,
+}
+
+fn sorted_holdings(m: &HashMap<InstrumentId, Quantity>) -> Vec<(InstrumentId, Quantity)> {
+    let mut v: Vec<_> = m.iter().map(|(k, q)| (k.clone(), *q)).collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+impl DematHoldings {
+    /// Versioned snapshot.
+    pub fn to_snapshot(&self) -> DematSnapshot {
+        DematSnapshot {
+            schema_version: DEMAT_SNAPSHOT_SCHEMA_VERSION,
+            free: sorted_holdings(&self.free),
+            blocked: sorted_holdings(&self.blocked),
+            unsettled_receivables: self.unsettled_receivables.clone(),
+            unsettled_payables: self.unsettled_payables.clone(),
+        }
+    }
+
+    /// Restore from a snapshot, rejecting unsupported versions.
+    pub fn restore(snapshot: DematSnapshot) -> Result<Self, PortfolioLogError> {
+        if snapshot.schema_version != DEMAT_SNAPSHOT_SCHEMA_VERSION {
+            return Err(PortfolioLogError::UnsupportedSchemaVersion {
+                found: snapshot.schema_version,
+                supported: DEMAT_SNAPSHOT_SCHEMA_VERSION,
+            });
+        }
+        Ok(Self {
+            free: snapshot.free.into_iter().collect(),
+            blocked: snapshot.blocked.into_iter().collect(),
+            unsettled_receivables: snapshot.unsettled_receivables,
+            unsettled_payables: snapshot.unsettled_payables,
+        })
+    }
+}
+
+impl From<DematHoldings> for DematSnapshot {
+    fn from(h: DematHoldings) -> Self {
+        h.to_snapshot()
+    }
+}
+
+impl TryFrom<DematSnapshot> for DematHoldings {
+    type Error = PortfolioLogError;
+    fn try_from(s: DematSnapshot) -> Result<Self, Self::Error> {
+        Self::restore(s)
+    }
+}
+
+/// Versioned deterministic snapshot of [`ClearingCalendar`] (sorted holiday
+/// lists).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarSnapshot {
+    pub schema_version: u32,
+    pub trading_holidays: Vec<NaiveDate>,
+    pub settlement_holidays: Vec<NaiveDate>,
+}
+
+fn flatten_holidays(m: &HashMap<i32, Vec<NaiveDate>>) -> Vec<NaiveDate> {
+    let mut v: Vec<NaiveDate> = m.values().flatten().copied().collect();
+    v.sort();
+    v
+}
+
+fn group_holidays(v: &[NaiveDate]) -> HashMap<i32, Vec<NaiveDate>> {
+    let mut m: HashMap<i32, Vec<NaiveDate>> = HashMap::new();
+    for &d in v {
+        m.entry(d.year()).or_default().push(d);
+    }
+    m
+}
+
+impl ClearingCalendar {
+    /// Versioned snapshot.
+    pub fn to_snapshot(&self) -> CalendarSnapshot {
+        CalendarSnapshot {
+            schema_version: CALENDAR_SNAPSHOT_SCHEMA_VERSION,
+            trading_holidays: flatten_holidays(&self.trading_holidays),
+            settlement_holidays: flatten_holidays(&self.settlement_holidays),
+        }
+    }
+
+    /// Restore from a snapshot, rejecting unsupported versions.
+    pub fn restore(snapshot: CalendarSnapshot) -> Result<Self, PortfolioLogError> {
+        if snapshot.schema_version != CALENDAR_SNAPSHOT_SCHEMA_VERSION {
+            return Err(PortfolioLogError::UnsupportedSchemaVersion {
+                found: snapshot.schema_version,
+                supported: CALENDAR_SNAPSHOT_SCHEMA_VERSION,
+            });
+        }
+        Ok(Self {
+            trading_holidays: group_holidays(&snapshot.trading_holidays),
+            settlement_holidays: group_holidays(&snapshot.settlement_holidays),
+        })
+    }
+}
+
+impl From<ClearingCalendar> for CalendarSnapshot {
+    fn from(c: ClearingCalendar) -> Self {
+        c.to_snapshot()
+    }
+}
+
+impl TryFrom<CalendarSnapshot> for ClearingCalendar {
+    type Error = PortfolioLogError;
+    fn try_from(s: CalendarSnapshot) -> Result<Self, Self::Error> {
+        Self::restore(s)
+    }
 }

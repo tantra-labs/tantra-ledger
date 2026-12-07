@@ -34,9 +34,10 @@
 - **OMS** (`30e91d9`): `OrderEvent`/`OrderEntry` serde, `OrderLogRecord`, versioned `OrderBookSnapshot` (`to_snapshot`/`restore`), `OrderStateMachine::from_events`, golden `tests/golden/oms_event_log_v1.json`, proptest replay == live.
 - **Journal**: `Transaction` serde (canonical string decimals), `LedgerEvent`, versioned `LedgerSnapshot` (balances are a projection), `DoubleEntryLedger::{apply, from_events, to_snapshot, restore}`.
 
+- **Portfolio**: serde on `HeldPosition`/`AccountState`/`PortfolioState`; `PortfolioEvent`, `PortfolioState::{apply, from_events, to_snapshot, restore}` with `PortfolioBookSnapshot`; versioned `DematSnapshot` and `CalendarSnapshot`; golden `tests/golden/portfolio_event_log_v1.json`, proptest replay == live.
+
 ## Remaining
 
-1. `AccountState`/`PortfolioState`/`DematHoldings`/`ClearingCalendar`: `PortfolioEvent`, serde, versioned snapshot/restore (needs serde on `HeldPosition`, `TaxLot` aggregates).
-2. Repository `save_*` `expected_version` + produce `ConcurrencyConflict`.
-3. Persistence implementation in `tantra-runtime-persistence` and replacing `PortfolioActor.fills_history` clones (consumer work, other repo).
-4. `cancel_requested` is now in `OrderBookSnapshot`; runtime restore (`oms_restore.rs`) should migrate to `OrderStateMachine::restore`.
+1. Repository `save_*` `expected_version` + produce `ConcurrencyConflict`.
+2. Persistence implementation in `tantra-runtime-persistence` and replacing `PortfolioActor.fills_history` clones (consumer work, other repo).
+3. `cancel_requested` is now in `OrderBookSnapshot`; runtime restore (`oms_restore.rs`) should migrate to `OrderStateMachine::restore`.
