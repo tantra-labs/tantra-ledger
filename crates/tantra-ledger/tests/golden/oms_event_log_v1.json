@@ -1,0 +1,113 @@
+[
+  {
+    "type": "registered",
+    "client_order_id": "00000000-0000-0000-2026-000000000013",
+    "client_order_uuid": "00000000-0000-0000-2026-000000000013",
+    "order_id": "OMS-19",
+    "initial_state": "pending_new",
+    "target_quantity": "10",
+    "at": "2026-01-02T10:00:00Z"
+  },
+  {
+    "type": "applied",
+    "client_order_id": "00000000-0000-0000-2026-000000000013",
+    "event": {
+      "type": "ack"
+    },
+    "at": "2026-01-02T10:00:01Z"
+  },
+  {
+    "type": "applied",
+    "client_order_id": "00000000-0000-0000-2026-000000000013",
+    "event": {
+      "type": "fill",
+      "fill_id": "e1",
+      "order_id": "order-19",
+      "client_order_id": "00000000-0000-0000-2026-000000000013",
+      "instrument": {
+        "exchange": "NSE",
+        "symbol": "RELIANCE"
+      },
+      "side": "BUY",
+      "price": "100.5",
+      "quantity": "3",
+      "algo_id": "ALGO",
+      "timestamp": "2026-01-02T10:00:00Z",
+      "correlation_id": "00000000-0000-0000-2026-000000000013",
+      "account_id": "acct-1",
+      "fee": {
+        "amount": "0",
+        "currency": "Inr"
+      }
+    },
+    "at": "2026-01-02T10:00:02Z"
+  },
+  {
+    "type": "applied",
+    "client_order_id": "00000000-0000-0000-2026-000000000013",
+    "event": {
+      "type": "fill",
+      "fill_id": "e2",
+      "order_id": "order-19",
+      "client_order_id": "00000000-0000-0000-2026-000000000013",
+      "instrument": {
+        "exchange": "NSE",
+        "symbol": "RELIANCE"
+      },
+      "side": "BUY",
+      "price": "100.5",
+      "quantity": "2",
+      "algo_id": "ALGO",
+      "timestamp": "2026-01-02T10:00:00Z",
+      "correlation_id": "00000000-0000-0000-2026-000000000013",
+      "account_id": "acct-1",
+      "fee": {
+        "amount": "0",
+        "currency": "Inr"
+      }
+    },
+    "at": "2026-01-02T10:00:03Z"
+  },
+  {
+    "type": "applied",
+    "client_order_id": "00000000-0000-0000-2026-000000000013",
+    "event": {
+      "type": "cancel_requested"
+    },
+    "at": "2026-01-02T10:00:04Z"
+  },
+  {
+    "type": "applied",
+    "client_order_id": "00000000-0000-0000-2026-000000000013",
+    "event": {
+      "type": "cancel_acked"
+    },
+    "at": "2026-01-02T10:00:05Z"
+  },
+  {
+    "type": "applied",
+    "client_order_id": "00000000-0000-0000-2026-000000000013",
+    "event": {
+      "type": "fill",
+      "fill_id": "e3",
+      "order_id": "order-19",
+      "client_order_id": "00000000-0000-0000-2026-000000000013",
+      "instrument": {
+        "exchange": "NSE",
+        "symbol": "RELIANCE"
+      },
+      "side": "BUY",
+      "price": "100.5",
+      "quantity": "1",
+      "algo_id": "ALGO",
+      "timestamp": "2026-01-02T10:00:00Z",
+      "correlation_id": "00000000-0000-0000-2026-000000000013",
+      "account_id": "acct-1",
+      "fee": {
+        "amount": "0",
+        "currency": "Inr"
+      }
+    },
+    "at": "2026-01-02T10:00:06Z"
+  }
+]

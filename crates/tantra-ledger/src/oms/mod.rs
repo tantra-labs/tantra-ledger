@@ -284,7 +284,7 @@ pub struct PortfolioRiskState {
 /// The entry carries *both* identifier spellings of the same order: the
 /// canonical string key ([`ClientOrderId`]) and the correlation UUID embedded
 /// in the wire request, so acknowledgements can be built without re-parsing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderEntry {
     /// Canonical client order identifier (state-machine key).
     pub client_order_id: ClientOrderId,
@@ -345,7 +345,8 @@ pub enum FillOutcome {
 /// Lifecycle event applied to an order through [`OrderStateMachine::apply`].
 ///
 /// `ReplaceRequested`/`ReplaceAcked` are deferred (gap 0016, Remaining).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum OrderEvent {
     /// Broker acknowledged the order (`PendingNew -> New`; idempotent).
     Ack,
@@ -361,6 +362,78 @@ pub enum OrderEvent {
     CancelRejected,
     /// The order expired at the venue.
     Expire,
+}
+
+/// One durable record of the OMS event log (gap 0019, slice A).
+///
+/// Replaying the records in order through [`OrderStateMachine::from_events`]
+/// reconstructs the exact order book. Timestamps are caller-injected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OrderLogRecord {
+    /// An order was registered.
+    Registered {
+        /// Canonical client order id.
+        client_order_id: ClientOrderId,
+        /// Correlation UUID of the originating request.
+        client_order_uuid: Uuid,
+        /// Platform order id.
+        order_id: String,
+        /// State at registration.
+        initial_state: OrderStatus,
+        /// Target quantity.
+        target_quantity: Quantity,
+        /// Registration time.
+        at: DateTime<Utc>,
+    },
+    /// A lifecycle event was applied.
+    Applied {
+        /// Target order.
+        client_order_id: ClientOrderId,
+        /// The applied event.
+        event: OrderEvent,
+        /// Application time.
+        at: DateTime<Utc>,
+    },
+}
+
+/// Current [`OrderBookSnapshot`] schema version.
+pub const OMS_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// Serializable point-in-time image of the order book (distinct from the
+/// metrics-only [`OmsSnapshot`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderBookSnapshot {
+    /// Schema version, see [`OMS_SNAPSHOT_SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// Tracked orders in client-order-id key order.
+    pub orders: Vec<OrderEntry>,
+    /// Orders with a pending cancel request.
+    pub cancel_requested: Vec<ClientOrderId>,
+}
+
+/// Errors from snapshot restore and event-log replay.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum OrderLogError {
+    /// Snapshot written by an unsupported schema version.
+    #[error("unsupported OMS snapshot schema version {found} (supported: {supported})")]
+    UnsupportedSchemaVersion {
+        /// Version found in the snapshot.
+        found: u32,
+        /// Version this build understands.
+        supported: u32,
+    },
+    /// Snapshot content violates an order-book invariant.
+    #[error("invalid OMS snapshot: {0}")]
+    Invalid(String),
+    /// A log record failed to replay.
+    #[error("replay failed at record {index}: {cause}")]
+    Replay {
+        /// Zero-based index of the failing record.
+        index: usize,
+        /// Rendered underlying error.
+        cause: String,
+    },
 }
 
 /// Result of [`OrderStateMachine::apply`]: the state edge taken.
@@ -447,6 +520,122 @@ pub struct OrderStateMachine {
 impl Default for OrderStateMachine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl OrderStateMachine {
+    /// Capture the order book (orders in key order) for persistence.
+    #[must_use]
+    pub fn to_snapshot(&self) -> OrderBookSnapshot {
+        OrderBookSnapshot {
+            schema_version: OMS_SNAPSHOT_SCHEMA_VERSION,
+            orders: self.orders.values().cloned().collect(),
+            cancel_requested: self.cancel_requested.iter().copied().collect(),
+        }
+    }
+
+    /// Rebuild a machine from a snapshot, validating its invariants.
+    ///
+    /// # Errors
+    /// [`OrderLogError::UnsupportedSchemaVersion`] on a version mismatch;
+    /// [`OrderLogError::Invalid`] for duplicate ids, overfilled entries, or a
+    /// cancel request on an unknown or terminal order.
+    pub fn restore(snapshot: OrderBookSnapshot) -> Result<Self, OrderLogError> {
+        if snapshot.schema_version != OMS_SNAPSHOT_SCHEMA_VERSION {
+            return Err(OrderLogError::UnsupportedSchemaVersion {
+                found: snapshot.schema_version,
+                supported: OMS_SNAPSHOT_SCHEMA_VERSION,
+            });
+        }
+        let mut orders = BTreeMap::new();
+        for entry in snapshot.orders {
+            if entry.filled_quantity.value() > entry.target_quantity.value() {
+                return Err(OrderLogError::Invalid(format!(
+                    "order {} filled quantity exceeds target",
+                    entry.client_order_id
+                )));
+            }
+            let id = entry.client_order_id;
+            if orders.insert(id, entry).is_some() {
+                return Err(OrderLogError::Invalid(format!("duplicate order id {id}")));
+            }
+        }
+        let mut cancel_requested = BTreeSet::new();
+        for id in snapshot.cancel_requested {
+            match orders.get(&id) {
+                None => {
+                    return Err(OrderLogError::Invalid(format!(
+                        "cancel requested for unknown order {id}"
+                    )));
+                }
+                Some(e) if e.is_terminal() => {
+                    return Err(OrderLogError::Invalid(format!(
+                        "cancel requested for terminal order {id}"
+                    )));
+                }
+                Some(_) => {
+                    cancel_requested.insert(id);
+                }
+            }
+        }
+        Ok(Self {
+            orders,
+            cancel_requested,
+        })
+    }
+
+    /// Replay an ordered event log into a fresh machine.
+    ///
+    /// # Errors
+    /// [`OrderLogError::Replay`] naming the failing record index.
+    pub fn from_events(
+        records: impl IntoIterator<Item = OrderLogRecord>,
+    ) -> Result<Self, OrderLogError> {
+        let mut oms = Self::new();
+        for (index, record) in records.into_iter().enumerate() {
+            oms.replay_record(&record)
+                .map_err(|cause| OrderLogError::Replay { index, cause })?;
+        }
+        Ok(oms)
+    }
+
+    /// Apply a single log record to this machine.
+    ///
+    /// # Errors
+    /// [`OrderLogError::Replay`] (index `0`) wrapping the underlying error.
+    pub fn replay_into(&mut self, record: &OrderLogRecord) -> Result<(), OrderLogError> {
+        self.replay_record(record)
+            .map_err(|cause| OrderLogError::Replay { index: 0, cause })
+    }
+
+    fn replay_record(&mut self, record: &OrderLogRecord) -> Result<(), String> {
+        match record {
+            OrderLogRecord::Registered {
+                client_order_id,
+                client_order_uuid,
+                order_id,
+                initial_state,
+                target_quantity,
+                at,
+            } => self
+                .register_request_ids(
+                    *client_order_id,
+                    *client_order_uuid,
+                    order_id.clone(),
+                    *initial_state,
+                    *target_quantity,
+                    *at,
+                )
+                .map_err(|e| e.to_string()),
+            OrderLogRecord::Applied {
+                client_order_id,
+                event,
+                at,
+            } => self
+                .apply(client_order_id, event, *at)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+        }
     }
 }
 
