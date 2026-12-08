@@ -27,7 +27,7 @@
 //!   manifest and are superseded by the canonical `tantra-core` portfolio wire
 //!   types.
 
-use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc, Weekday};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -463,6 +463,22 @@ pub struct HeldPosition {
 const DEFAULT_ENTRY_DATE: &str = "2026-01-01";
 
 pub use tantra_core::{MatchedLot, TaxLot};
+
+/// Seconds east of UTC for Indian Standard Time (UTC+05:30).
+pub const IST_OFFSET_SECS: i32 = 19_800;
+
+fn ist_offset() -> FixedOffset {
+    FixedOffset::east_opt(IST_OFFSET_SECS).unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc"))
+}
+
+/// Result of [`AccountState::match_lots_with_remainder`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LotMatch {
+    /// Per-lot FIFO matches.
+    pub matched: Vec<MatchedLot>,
+    /// Fill quantity that matched no lot (never negative).
+    pub unmatched_quantity: Quantity,
+}
 
 /// The matching input for [`AccountState::match_lots`]: the slice of a fill
 /// report the FIFO engine actually needs (the projection repositories use).
@@ -1402,14 +1418,25 @@ impl AccountState {
     /// matching, roll the realized PnL onto the matching [`HeldPosition`],
     /// and return the per-lot matching details.
     ///
+    /// Thin wrapper over [`AccountState::match_lots_with_remainder`] that
+    /// drops the unmatched remainder. Holding periods are computed against
+    /// the fill's IST calendar date (see [`IST_OFFSET_SECS`]), not UTC.
+    pub fn match_lots(&mut self, fill: &LotFill) -> Vec<MatchedLot> {
+        self.match_lots_with_remainder(fill).matched
+    }
+
+    /// FIFO-match a fill and also report the unmatched remainder.
+    ///
     /// Only opposing sides match: a `Sell` fill closes `Long` lots and a `Buy`
     /// fill closes `Short` lots (Indian equity delivery semantics). Matched
-    /// quantity never exceeds the fill; unmatched remainder is the caller's
-    /// concern (a fresh opening leg).
-    pub fn match_lots(&mut self, fill: &LotFill) -> Vec<MatchedLot> {
+    /// quantity never exceeds the fill; `unmatched_quantity` is the part of
+    /// the fill that closed nothing (a fresh opening or flip leg). The holding
+    /// period uses the IST calendar date of `fill.timestamp` so it is
+    /// consistent with the exchange-local `entry_date` of lots (gap 0020).
+    pub fn match_lots_with_remainder(&mut self, fill: &LotFill) -> LotMatch {
         let mut matched_lots = Vec::new();
         let mut remaining_fill = fill.quantity.value();
-        let fill_date = fill.timestamp.date_naive();
+        let fill_date = fill.timestamp.with_timezone(&ist_offset()).date_naive();
 
         for lot in self.lots.iter_mut() {
             if lot.instrument != fill.instrument || lot.is_exhausted() {
@@ -1482,7 +1509,11 @@ impl AccountState {
             }
         }
 
-        matched_lots
+        let unmatched = (fill.quantity.value() - total_matched).max(Decimal::ZERO);
+        LotMatch {
+            matched: matched_lots,
+            unmatched_quantity: Quantity::try_new(unmatched).expect("non-negative quantity"),
+        }
     }
 }
 

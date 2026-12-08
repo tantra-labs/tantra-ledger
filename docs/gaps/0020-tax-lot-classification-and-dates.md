@@ -26,6 +26,11 @@ Wrong tax-bucket totals in the tax summary; intraday trades consume delivery cos
 
 **Verification**: golden STCG/LTCG fixtures across the IST midnight boundary; proptest `sum(matched) + unmatched == fill qty`. Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p tantra-ledger-portfolio --profile prod`, `make prod`.
 
+## Progress
+
+- Slice A done: item 2 partial (holding days now use the IST calendar date of the fill timestamp; `LotFill` unchanged) and item 3 (`LotMatch` / `AccountState::match_lots_with_remainder`; `match_lots` is a wrapper).
+- Remaining: product-aware `TaxLot` + holding threshold (needs tantra-core schema bump), `TaxSummary` rebuilt from `MatchedLot`s, remove sentinel `entry_date`.
+
 ## Related
 
 - Root gap 0020 (time semantics); 0015 (closed, see README); plan 0006 R3 (u64 quantity and T+1 date from UTC); root plan 0019 P3.1/P3.3 (structure only).
