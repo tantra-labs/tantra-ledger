@@ -94,6 +94,16 @@ impl AccountKind {
         }
     }
 
+    /// Balance expressed as positive on this kind's normal side: debits minus
+    /// credits for debit-normal kinds, credits minus debits otherwise.
+    #[must_use]
+    pub fn signed_balance(self, debits: Decimal, credits: Decimal) -> Decimal {
+        match self.normal_side() {
+            NormalSide::Debit => debits - credits,
+            NormalSide::Credit => credits - debits,
+        }
+    }
+
     fn from_root(root: &str) -> Option<Self> {
         match root {
             "Assets" => Some(Self::Asset),
@@ -447,6 +457,28 @@ impl DoubleEntryLedger {
         debits - credits
     }
 
+    /// Balance positive on the account kind's normal side (see
+    /// [`AccountKind::signed_balance`]); unknown roots fall back to
+    /// [`Self::net_debit_balance`].
+    pub fn natural_balance(&self, account: &AccountCode) -> Decimal {
+        match account.kind() {
+            Some(kind) => {
+                let debits = self
+                    .debit_balances
+                    .get(account)
+                    .copied()
+                    .unwrap_or(Decimal::ZERO);
+                let credits = self
+                    .credit_balances
+                    .get(account)
+                    .copied()
+                    .unwrap_or(Decimal::ZERO);
+                kind.signed_balance(debits, credits)
+            }
+            None => self.net_debit_balance(account),
+        }
+    }
+
     /// Net credit balance for an account (Credits - Debits).
     pub fn net_credit_balance(&self, account: &AccountCode) -> Decimal {
         let debits = self
@@ -653,6 +685,9 @@ impl DoubleEntryLedger {
     }
 
     /// Helper to record a sell execution relieving the product's holdings account.
+    ///
+    /// Requires an existing long position; to open a short (no cost basis)
+    /// use [`Self::record_short_open_for`].
     pub fn record_sell_for(
         &mut self,
         product: ProductType,
@@ -739,6 +774,102 @@ impl DoubleEntryLedger {
             description: product_description("sell", product),
         })
     }
+
+    /// Open a short: sale proceeds are received in cash and the product's
+    /// holdings account is credited (a negative holdings balance) by
+    /// `proceeds`. No PnL is realized until [`Self::record_short_cover_for`].
+    pub fn record_short_open_for(
+        &mut self,
+        product: ProductType,
+        tx_id: &str,
+        timestamp: DateTime<Utc>,
+        proceeds: Decimal,
+        charges: &TaxBreakdown,
+    ) -> Result<(), LedgerError> {
+        if proceeds <= Decimal::ZERO {
+            return Err(LedgerError::InvalidAmount);
+        }
+        let total_charges = charges.total();
+        let mut debits = charge_debits(charges);
+        let mut credits = BTreeMap::new();
+        if proceeds >= total_charges {
+            let cash_received = proceeds - total_charges;
+            if cash_received > Decimal::ZERO {
+                debits.insert(AccountCode::new(AccountCode::CASH_AT_BROKER), cash_received);
+            }
+        } else {
+            credits.insert(
+                AccountCode::new(AccountCode::CASH_AT_BROKER),
+                total_charges - proceeds,
+            );
+        }
+        credits.insert(AccountCode::holdings_for(product), proceeds);
+        self.post(Transaction {
+            id: tx_id.to_string(),
+            timestamp,
+            debits,
+            credits,
+            description: product_description("short open", product),
+        })
+    }
+
+    /// Cover (fully or partially) a short: pay `cover_cost` plus charges in
+    /// cash, debit the holdings account by `short_basis` (the proceeds being
+    /// relieved) and book `short_basis - cover_cost` as realized PnL.
+    pub fn record_short_cover_for(
+        &mut self,
+        product: ProductType,
+        tx_id: &str,
+        timestamp: DateTime<Utc>,
+        cover_cost: Decimal,
+        short_basis: Decimal,
+        charges: &TaxBreakdown,
+    ) -> Result<(), LedgerError> {
+        if cover_cost <= Decimal::ZERO || short_basis <= Decimal::ZERO {
+            return Err(LedgerError::InvalidAmount);
+        }
+        let pnl = short_basis - cover_cost;
+        let mut debits = charge_debits(charges);
+        let mut credits = BTreeMap::new();
+        credits.insert(
+            AccountCode::new(AccountCode::CASH_AT_BROKER),
+            cover_cost + charges.total(),
+        );
+        debits.insert(AccountCode::holdings_for(product), short_basis);
+        if pnl > Decimal::ZERO {
+            credits.insert(AccountCode::new(AccountCode::INCOME_REALIZED_PNL), pnl);
+        } else if pnl < Decimal::ZERO {
+            debits.insert(AccountCode::new(AccountCode::INCOME_REALIZED_PNL), -pnl);
+        }
+        self.post(Transaction {
+            id: tx_id.to_string(),
+            timestamp,
+            debits,
+            credits,
+            description: product_description("short cover", product),
+        })
+    }
+}
+
+/// Expense debit legs for each positive statutory charge component.
+fn charge_debits(charges: &TaxBreakdown) -> BTreeMap<AccountCode, Decimal> {
+    let parts = [
+        (AccountCode::EXPENSES_BROKERAGE, charges.brokerage),
+        (AccountCode::EXPENSES_TAXES_STT, charges.stt),
+        (AccountCode::EXPENSES_TAXES_STAMP_DUTY, charges.stamp_duty),
+        (
+            AccountCode::EXPENSES_EXCHANGE_FEES,
+            charges.exchange_turnover,
+        ),
+        (AccountCode::EXPENSES_SEBI_FEES, charges.sebi_turnover),
+        (AccountCode::EXPENSES_TAXES_GST, charges.gst),
+        (AccountCode::EXPENSES_DP_CHARGES, charges.dp_charge),
+    ];
+    parts
+        .into_iter()
+        .filter(|(_, amount)| *amount > Decimal::ZERO)
+        .map(|(code, amount)| (AccountCode::new(code), amount))
+        .collect()
 }
 
 /// Journal description; delivery keeps the legacy wording.

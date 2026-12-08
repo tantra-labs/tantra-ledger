@@ -30,14 +30,13 @@ Duplicate postings (retry after timeout) double-count cash and P&L; a stray `led
 
 - Slice A (commit 8ceb5f7): `Transaction::try_new`/`validate`, private `DoubleEntryLedger` state with accessors, `DuplicateEntry` idempotency, `from_log`, `AccountKind`/`normal_side`/`AccountCode::try_new`.
 - Slice B: product-aware holdings accounts (`HOLDINGS_EQUITY_INTRADAY`/`OPTIONS`/`FUTURES`, `AccountCode::holdings_for`, `record_buy_for`/`record_sell_for`, `total_holdings_balance`; `verify_accounting_identity` uses the total).
+- Slice C: (c) short booking as a negative holdings balance (`record_short_open_for`/`record_short_cover_for`); (e) `AccountKind::signed_balance` and `DoubleEntryLedger::natural_balance`.
 
 ## Remaining
 
 - (a) `Transaction` fields are still public and `post_transaction` is still a validate-only free function because `tantra-runtime-backtest/src/engine.rs` (~525, ~1405) and `tantra-runtime-actors/src/portfolio.rs` (~258) build `Transaction` by literal. Migrate them to `Transaction::try_new` + `DoubleEntryLedger::post`, then privatize the fields.
 - (b) Legs are bare `Decimal`, not `Money` (no currency check).
-- (c) Zero-cost-basis short-open booking in `record_sell` still fails (needs a short-holdings/liability account design).
 - (d) Unify with `repository.rs` `JournalTransaction` (plan 0006 R1).
-- (e) Account-kind-aware balance sign helpers.
 
 ## Related
 
