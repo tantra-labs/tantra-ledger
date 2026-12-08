@@ -1129,6 +1129,19 @@ impl AccountState {
         }
     }
 
+    /// Drop lots whose `remaining_quantity` is zero and return how many were
+    /// removed (gap 0022 item 3).
+    ///
+    /// Exhausted lots are skipped by [`AccountState::match_lots`] and add
+    /// nothing to positions, so realized PnL, positions and every later
+    /// match result are unchanged. Persist or project lot history *before*
+    /// compacting if closed-lot reporting is needed.
+    pub fn compact_exhausted_lots(&mut self) -> usize {
+        let before = self.lots.len();
+        self.lots.retain(|lot| !lot.is_exhausted());
+        before - self.lots.len()
+    }
+
     /// Signed net quantity held in `instrument`: Long = +qty, Short = -qty,
     /// absent = 0.
     pub fn net_quantity(&self, instrument: &InstrumentId) -> Decimal {

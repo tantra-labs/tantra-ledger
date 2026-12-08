@@ -32,7 +32,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use tantra_core::{Money, OrderAck, OrderRequest, Quantity};
 use thiserror::Error;
 use uuid::Uuid;
@@ -530,6 +530,52 @@ pub struct OrderStateMachine {
     /// Orders with a cancel request awaiting broker confirmation.
     cancel_requested: BTreeSet<ClientOrderId>,
     pending_replace: BTreeMap<ClientOrderId, Quantity>,
+    /// Incrementally maintained aggregates behind [`OrderStateMachine::snapshot`].
+    counters: Counters,
+    /// Ids evicted by [`OrderStateMachine::archive_terminal`], oldest first.
+    archived_order: VecDeque<ClientOrderId>,
+    /// Set view of `archived_order` for O(log n) duplicate checks.
+    archived_ids: BTreeSet<ClientOrderId>,
+    /// Maximum number of archived ids retained for idempotency.
+    idempotency_window: usize,
+}
+
+/// Default number of archived client order ids kept for duplicate rejection.
+pub const DEFAULT_IDEMPOTENCY_WINDOW: usize = 100_000;
+
+/// Aggregates over the live order book, updated in the mutators.
+#[derive(Debug, Clone)]
+struct Counters {
+    total_filled: u64,
+    total_cancelled: u64,
+    /// INR amounts (every accepted fill is INR; see `process_fill`).
+    total_commission: Decimal,
+    total_fees: Decimal,
+}
+
+impl Counters {
+    const fn zero() -> Self {
+        Self {
+            total_filled: 0,
+            total_cancelled: 0,
+            total_commission: Decimal::ZERO,
+            total_fees: Decimal::ZERO,
+        }
+    }
+
+    fn from_orders(orders: &BTreeMap<ClientOrderId, OrderEntry>) -> Self {
+        let mut c = Self::zero();
+        for o in orders.values() {
+            match o.state {
+                OrderStatus::Filled => c.total_filled += 1,
+                OrderStatus::Cancelled => c.total_cancelled += 1,
+                _ => {}
+            }
+            c.total_commission += o.total_commission.amount();
+            c.total_fees += o.total_fees.amount();
+        }
+        c
+    }
 }
 
 impl Default for OrderStateMachine {
@@ -600,10 +646,15 @@ impl OrderStateMachine {
                 pending_replace.insert(id, qty);
             }
         }
+        let counters = Counters::from_orders(&orders);
         Ok(Self {
             orders,
             cancel_requested,
             pending_replace,
+            counters,
+            archived_order: VecDeque::new(),
+            archived_ids: BTreeSet::new(),
+            idempotency_window: DEFAULT_IDEMPOTENCY_WINDOW,
         })
     }
 
@@ -718,6 +769,86 @@ impl OrderStateMachine {
             orders: BTreeMap::new(),
             cancel_requested: BTreeSet::new(),
             pending_replace: BTreeMap::new(),
+            counters: Counters::zero(),
+            archived_order: VecDeque::new(),
+            archived_ids: BTreeSet::new(),
+            idempotency_window: DEFAULT_IDEMPOTENCY_WINDOW,
+        }
+    }
+
+    /// Set the archived-id idempotency window (see [`OrderStateMachine::archive_terminal`]).
+    /// Shrinking below the current retention forgets the oldest ids.
+    #[must_use]
+    pub fn with_idempotency_window(mut self, capacity: usize) -> Self {
+        self.idempotency_window = capacity;
+        self.trim_window();
+        self
+    }
+
+    fn trim_window(&mut self) {
+        while self.archived_order.len() > self.idempotency_window {
+            if let Some(old) = self.archived_order.pop_front() {
+                self.archived_ids.remove(&old);
+            }
+        }
+    }
+
+    /// Archive terminal orders and return them for the persistence layer.
+    ///
+    /// # Rollover contract
+    /// - **What is archived**: every order in a terminal state (`Filled`,
+    ///   `Cancelled`, `Rejected`, `Expired`) whose `updated_at` (its last
+    ///   transition or late-fill time) is strictly before `before`. Active
+    ///   orders are never touched. Entries are returned in client-order-id
+    ///   order; the caller must persist them (event log / archive store)
+    ///   before dropping them (gap 0019).
+    /// - **What is retained**: the evicted ids go into a bounded FIFO window
+    ///   (default [`DEFAULT_IDEMPOTENCY_WINDOW`], see
+    ///   [`OrderStateMachine::with_idempotency_window`]); re-registering one is
+    ///   still rejected as a duplicate. When the window overflows the oldest
+    ///   ids are forgotten and may be registered again.
+    /// - **Counters**: [`OrderStateMachine::snapshot`] reflects the live book,
+    ///   so archived orders leave `total_*`. Aggregates must be taken from the
+    ///   persisted archive.
+    /// - **Not persisted**: the window is not part of [`OrderBookSnapshot`]
+    ///   (no schema bump); after `restore` it is empty and must be rebuilt by
+    ///   the caller if needed. Late fills / events for an archived id yield
+    ///   [`OrderError::OrderNotFound`].
+    pub fn archive_terminal(&mut self, before: DateTime<Utc>) -> Vec<OrderEntry> {
+        let ids: Vec<ClientOrderId> = self
+            .orders
+            .iter()
+            .filter(|(_, e)| e.is_terminal() && e.updated_at < before)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = self.orders.remove(&id) {
+                self.cancel_requested.remove(&id);
+                self.pending_replace.remove(&id);
+                if self.archived_ids.insert(id) {
+                    self.archived_order.push_back(id);
+                }
+                out.push(entry);
+            }
+        }
+        self.trim_window();
+        self.counters = Counters::from_orders(&self.orders);
+        out
+    }
+
+    /// Verification hook: recompute the snapshot from the order map (O(n)).
+    /// Must always equal [`OrderStateMachine::snapshot`].
+    #[must_use]
+    pub fn recompute_snapshot(&self) -> OmsSnapshot {
+        let c = Counters::from_orders(&self.orders);
+        OmsSnapshot {
+            total_orders: self.orders.len() as u64,
+            total_filled: c.total_filled,
+            total_cancelled: c.total_cancelled,
+            total_commission: Money::inr(c.total_commission),
+            total_fees: Money::inr(c.total_fees),
+            open_brackets: Vec::new(),
         }
     }
 
@@ -772,7 +903,8 @@ impl OrderStateMachine {
         &self,
         client_order_id: &ClientOrderId,
     ) -> Result<(), TransitionError> {
-        if self.orders.contains_key(client_order_id) {
+        if self.orders.contains_key(client_order_id) || self.archived_ids.contains(client_order_id)
+        {
             Err(TransitionError::DuplicateClientOrderId {
                 client_order_id: client_order_id.to_string(),
             })
@@ -887,22 +1019,10 @@ impl OrderStateMachine {
     pub fn snapshot(&self) -> OmsSnapshot {
         OmsSnapshot {
             total_orders: self.orders.len() as u64,
-            total_filled: self
-                .orders
-                .values()
-                .filter(|o| o.state == OrderStatus::Filled)
-                .count() as u64,
-            total_cancelled: self
-                .orders
-                .values()
-                .filter(|o| o.state == OrderStatus::Cancelled)
-                .count() as u64,
-            total_commission: self.orders.values().fold(Money::zero_inr(), |acc, o| {
-                acc.checked_add(o.total_commission).unwrap_or(acc)
-            }),
-            total_fees: self.orders.values().fold(Money::zero_inr(), |acc, o| {
-                acc.checked_add(o.total_fees).unwrap_or(acc)
-            }),
+            total_filled: self.counters.total_filled,
+            total_cancelled: self.counters.total_cancelled,
+            total_commission: Money::inr(self.counters.total_commission),
+            total_fees: Money::inr(self.counters.total_fees),
             open_brackets: Vec::new(),
         }
     }
@@ -1153,6 +1273,9 @@ impl OrderStateMachine {
         })?;
         entry.state = to;
         entry.updated_at = now;
+        if to == OrderStatus::Cancelled {
+            self.counters.total_cancelled += 1;
+        }
         Ok(OrderAck::new(
             entry.order_id.clone(),
             entry.client_order_uuid,
@@ -1277,6 +1400,14 @@ impl OrderStateMachine {
         entry.exec_ids.insert(fill.fill_id.clone());
         entry.updated_at = now;
         entry.state = state;
+        let c = &mut self.counters;
+        c.total_fees += fill.fee.amount();
+        if let Some(b) = &fill.fee_breakdown {
+            c.total_commission += b.brokerage.amount();
+        }
+        if !late && state == OrderStatus::Filled {
+            c.total_filled += 1;
+        }
         if late {
             return Ok(FillOutcome::LateFill {
                 state,

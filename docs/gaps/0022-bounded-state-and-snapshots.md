@@ -27,3 +27,12 @@ A long-running algo grows without bound (`.agents/rules/scalability-and-concurre
 ## Related
 
 - [0019](0019-event-log-and-snapshots.md) (archived entries flow to the event log), 0017 (closed `8e7c7c9`: bounded per-order exec-id sets); root gap 0020 (day rollover).
+
+## Progress
+
+- Done: items 1, 2, 3, 5 (code now in `crates/tantra-ledger/src/oms/mod.rs` and `src/portfolio.rs`; tests in `tests/oms_bounded_state_tests.rs`).
+  - `snapshot()` reads incrementally maintained counters (`recompute_snapshot()` is the O(n) verification hook).
+  - `OrderStateMachine::archive_terminal(before)` evicts terminal orders with `updated_at < before`, with a bounded FIFO idempotency window (`with_idempotency_window`, default 100_000). Rollover contract is documented on the method. The window is NOT persisted (no snapshot version bump): after `restore` it is empty.
+  - `AccountState::compact_exhausted_lots()` implemented.
+- Remaining: item 4 (cap/evict `performance::store` maps); also journal `transactions` growth noted in "What's stubbed" is untouched.
+- Remaining for gap 0019 / `tantra-runtime`: the runtime must call `archive_terminal` at day rollover and persist the returned entries to the event log/archive store, and may re-seed the window if needed.
