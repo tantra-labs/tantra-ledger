@@ -11,10 +11,13 @@
 
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use tantra_core::{
     Currency, FeeEstimateRequest, FeeProduct, FeeSchedulePort, InstrumentKind, OrderSide,
 };
+
+use crate::performance::{ValuationPoint, twrr_series, xirr};
 
 use super::{AllocationError, InstrumentId, Money, Price, Quantity};
 
@@ -45,7 +48,7 @@ pub struct EqualWeightRebalancePlan {
     pub total_equity_before_trades: Money,
     /// Equal-weight target value per stock.
     pub per_stock_target: Money,
-    /// Whole-share target quantity per instrument.
+    /// Post-trade whole-share quantity per instrument (may be below the ideal target when cash-limited).
     pub target_quantities: BTreeMap<InstrumentId, Quantity>,
     /// Shares sold per instrument.
     pub sells: BTreeMap<InstrumentId, Quantity>,
@@ -297,7 +300,7 @@ pub fn rebalance_equal_weight_lot_pool(
         sip_budget: Money::new(sip_budget, ccy),
         total_equity_before_trades: Money::new(total_equity, ccy),
         per_stock_target: Money::new(per_stock_target, ccy),
-        target_quantities: to_map(&desired)?,
+        target_quantities: to_map(&qty)?,
         sells: to_map(&sells)?,
         buys: to_map(&buys)?,
         fees: Money::new(total_fees, ccy),
@@ -337,4 +340,177 @@ pub fn prune_unaffordable_first_tranche(
         .map(|(id, p)| (id.clone(), *p))
         .collect();
     Ok((active, dropped))
+}
+
+/// One dated session of a lot-SIP simulation (tantra-ledger gap 0027).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotSipSession {
+    /// Session date; strictly ascending across a simulation.
+    pub date: NaiveDate,
+    /// Prices of ONLY the instruments listed/priced this session.
+    pub prices: BTreeMap<InstrumentId, Price>,
+    /// Fresh lots to invest this session (`>= 0`; `0` = cashless rebalance).
+    pub lots: Decimal,
+}
+
+/// Configuration for [`simulate_equal_weight_lot_sip`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotSipConfig {
+    /// Per-session rebalance tunables.
+    pub rebalance: RebalanceConfig,
+    /// Prune names unaffordable in the first tranche, permanently.
+    pub ignore_unaffordable: bool,
+}
+
+/// One executed rebalance within a simulation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotSipRebalanceRecord {
+    /// Session date.
+    pub date: NaiveDate,
+    /// The plan executed on that date.
+    pub plan: EqualWeightRebalancePlan,
+}
+
+/// Outcome of [`simulate_equal_weight_lot_sip`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotSipSimulation {
+    /// Cash plus holdings at each session's prices, after that session's trades.
+    pub equity_curve: Vec<(NaiveDate, Money)>,
+    /// Executed plans, one per session.
+    pub rebalances: Vec<LotSipRebalanceRecord>,
+    /// Whole-share holdings at the end (zero-quantity names included once priced).
+    pub final_holdings: BTreeMap<InstrumentId, Quantity>,
+    /// Cash at the end.
+    pub final_cash: Money,
+    /// Instruments pruned on the first session, excluded for the whole run.
+    pub ignored_unaffordable: Vec<InstrumentId>,
+    /// Universe instruments (incl. ignored) with zero quantity at the END of the run (not "ever held"), sorted.
+    pub never_held: Vec<InstrumentId>,
+    /// Initial cash plus every session's SIP budget.
+    pub total_contributed: Money,
+    /// Money-weighted annualised return; `None` if undefined.
+    pub xirr: Option<Decimal>,
+    /// Cumulative time-weighted return; `None` if undefined.
+    pub twrr: Option<Decimal>,
+}
+
+/// Simulates an equal-weight lot SIP over caller-supplied dated sessions.
+///
+/// `initial_cash` is an external deposit on `sessions[0].date` and the starting
+/// pool cash. Instruments absent from a session's prices are excluded from that
+/// session's denominator; held instruments absent from a session are carried
+/// untouched but valued at zero in that session's equity point (documented
+/// limitation). Errors (`InvalidArgument`): empty sessions, non-ascending
+/// dates, empty session prices, plus any rebalance error. See tantra-ledger
+/// gap 0027.
+pub fn simulate_equal_weight_lot_sip(
+    initial_cash: Money,
+    sessions: &[LotSipSession],
+    fee_port: &dyn FeeSchedulePort,
+    config: &LotSipConfig,
+) -> Result<LotSipSimulation, AllocationError> {
+    if sessions.is_empty() {
+        return Err(invalid("sessions must be non-empty"));
+    }
+    for (i, s) in sessions.iter().enumerate() {
+        if s.prices.is_empty() {
+            return Err(invalid(format!("session {} has empty prices", s.date)));
+        }
+        if i > 0 && s.date <= sessions[i - 1].date {
+            return Err(invalid("session dates must be strictly ascending"));
+        }
+    }
+    let ccy = initial_cash.currency();
+    let mut universe: std::collections::BTreeSet<InstrumentId> = std::collections::BTreeSet::new();
+    for s in sessions {
+        universe.extend(s.prices.keys().cloned());
+    }
+
+    let mut held: BTreeMap<InstrumentId, Quantity> = BTreeMap::new();
+    let mut cash = initial_cash;
+    let mut ignored: Vec<InstrumentId> = Vec::new();
+    let mut equity_curve = Vec::with_capacity(sessions.len());
+    let mut rebalances = Vec::with_capacity(sessions.len());
+    let mut flows: Vec<(NaiveDate, Money)> = Vec::new();
+    let mut points: Vec<ValuationPoint> = Vec::with_capacity(sessions.len());
+    let mut total = Decimal::ZERO;
+
+    for (i, s) in sessions.iter().enumerate() {
+        let mut active: BTreeMap<InstrumentId, Price> = s
+            .prices
+            .iter()
+            .filter(|(id, _)| !ignored.contains(id))
+            .map(|(id, p)| (id.clone(), *p))
+            .collect();
+        if i == 0 && config.ignore_unaffordable {
+            let (kept, dropped) = prune_unaffordable_first_tranche(&active, cash, s.lots)?;
+            active = kept;
+            ignored = dropped;
+        }
+        let held_subset: BTreeMap<InstrumentId, Quantity> = held
+            .iter()
+            .filter(|(id, _)| active.contains_key(*id))
+            .map(|(id, q)| (id.clone(), *q))
+            .collect();
+        let plan = rebalance_equal_weight_lot_pool(
+            &active,
+            &held_subset,
+            cash,
+            s.lots,
+            fee_port,
+            &config.rebalance,
+        )?;
+        for (id, q) in &plan.target_quantities {
+            held.insert(id.clone(), *q);
+        }
+        cash = plan.cash_after;
+        let mut equity = cash.amount();
+        for (id, p) in &active {
+            if let Some(q) = held.get(id) {
+                equity = add(equity, mul(q.value(), p.value())?)?;
+            }
+        }
+        let mut flow = plan.sip_budget.amount();
+        if i == 0 {
+            flow = add(flow, initial_cash.amount())?;
+        }
+        if flow > Decimal::ZERO {
+            flows.push((s.date, Money::new(flow, ccy)));
+            total = add(total, flow)?;
+        }
+        let equity_m = Money::new(equity, ccy);
+        points.push(ValuationPoint {
+            date: s.date,
+            market_value: equity_m,
+            external_flow: Money::new(flow, ccy),
+        });
+        equity_curve.push((s.date, equity_m));
+        rebalances.push(LotSipRebalanceRecord { date: s.date, plan });
+    }
+
+    let last = equity_curve
+        .last()
+        .copied()
+        .ok_or_else(|| invalid("sessions must be non-empty"))?;
+    let xirr_v = xirr(&flows, last).ok();
+    let twrr_v = twrr_series(&points)
+        .ok()
+        .and_then(|v| v.last().map(|(_, r)| *r));
+    let never_held: Vec<InstrumentId> = universe
+        .iter()
+        .filter(|id| held.get(*id).is_none_or(|q| q.value() == Decimal::ZERO))
+        .cloned()
+        .collect();
+
+    Ok(LotSipSimulation {
+        equity_curve,
+        rebalances,
+        final_holdings: held,
+        final_cash: cash,
+        ignored_unaffordable: ignored,
+        never_held,
+        total_contributed: Money::new(total, ccy),
+        xirr: xirr_v,
+        twrr: twrr_v,
+    })
 }

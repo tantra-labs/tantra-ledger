@@ -94,8 +94,9 @@ pub use constraints::{
 };
 
 pub use lot_rebalance::{
-    EqualWeightRebalancePlan, RebalanceConfig, prune_unaffordable_first_tranche,
-    rebalance_equal_weight_lot_pool,
+    EqualWeightRebalancePlan, LotSipConfig, LotSipRebalanceRecord, LotSipSession, LotSipSimulation,
+    RebalanceConfig, prune_unaffordable_first_tranche, rebalance_equal_weight_lot_pool,
+    simulate_equal_weight_lot_sip,
 };
 pub use mpo::{MpoConfig, MpoResult, MpoStep, multi_period_optimize};
 

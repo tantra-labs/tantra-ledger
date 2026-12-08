@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -9,8 +10,9 @@ use tantra_core::{
     Currency, Exchange, FeeBreakdown, FeeEstimateRequest, FeeSchedulePort, PortResult,
 };
 use tantra_ledger::allocation::{
-    AllocationError, InstrumentId, Money, Price, Quantity, RebalanceConfig,
-    prune_unaffordable_first_tranche, rebalance_equal_weight_lot_pool,
+    AllocationError, InstrumentId, LotSipConfig, LotSipSession, Money, Price, Quantity,
+    RebalanceConfig, prune_unaffordable_first_tranche, rebalance_equal_weight_lot_pool,
+    simulate_equal_weight_lot_sip,
 };
 
 fn id(s: &str) -> InstrumentId {
@@ -280,5 +282,179 @@ proptest! {
             plan.cash_after.amount() + final_value
         );
         prop_assert_eq!(plan, run());
+    }
+}
+
+// ---- simulate_equal_weight_lot_sip (tantra-ledger gap 0027, slice 2) ----
+
+fn day(n: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2024, 1, n).unwrap()
+}
+
+fn sess(n: u32, ps: &[(&str, Decimal)], lots: Decimal) -> LotSipSession {
+    LotSipSession {
+        date: day(n),
+        prices: ps.iter().map(|(k, v)| (id(k), px(*v))).collect(),
+        lots,
+    }
+}
+
+fn sip_cfg(ignore: bool) -> LotSipConfig {
+    LotSipConfig {
+        rebalance: RebalanceConfig::default(),
+        ignore_unaffordable: ignore,
+    }
+}
+
+#[test]
+fn sip_golden_three_sessions() {
+    let sessions = [
+        sess(1, &[("A", dec!(100)), ("B", dec!(100))], dec!(1)),
+        sess(2, &[("A", dec!(100)), ("B", dec!(200))], dec!(1)),
+        sess(3, &[("A", dec!(100)), ("B", dec!(200))], dec!(0)),
+    ];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(false)).unwrap();
+    let eq: Vec<Decimal> = sim.equity_curve.iter().map(|(_, m)| m.amount()).collect();
+    assert_eq!(eq, vec![dec!(200), dec!(600), dec!(600)]);
+    assert_eq!(sim.final_holdings[&id("A")].value(), dec!(3));
+    assert_eq!(sim.final_holdings[&id("B")].value(), dec!(1));
+    assert_eq!(sim.final_cash.amount(), dec!(100));
+    assert_eq!(sim.total_contributed.amount(), dec!(500));
+    assert_eq!(sim.rebalances.len(), 3);
+    assert!(sim.never_held.is_empty());
+    assert!(sim.ignored_unaffordable.is_empty());
+}
+
+#[test]
+fn sip_late_listing_enters_denominator_later() {
+    let sessions = [
+        sess(1, &[("A", dec!(100))], dec!(1)),
+        sess(2, &[("A", dec!(100)), ("B", dec!(100))], dec!(1)),
+    ];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(false)).unwrap();
+    assert_eq!(sim.rebalances[0].plan.target_quantities.len(), 1);
+    assert_eq!(sim.rebalances[1].plan.target_quantities.len(), 2);
+    assert_eq!(sim.final_holdings[&id("B")].value(), dec!(1));
+    assert!(sim.never_held.is_empty());
+}
+
+#[test]
+fn sip_ignore_unaffordable_is_permanent() {
+    let ps = [("A", dec!(100)), ("B", dec!(100)), ("BIG", dec!(5000))];
+    let sessions = [sess(1, &ps, dec!(1)), sess(2, &ps, dec!(1))];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(true)).unwrap();
+    assert_eq!(sim.ignored_unaffordable, vec![id("BIG")]);
+    assert_eq!(sim.never_held, vec![id("BIG")]);
+    for r in &sim.rebalances {
+        assert!(!r.plan.target_quantities.contains_key(&id("BIG")));
+    }
+}
+
+#[test]
+fn sip_cashless_session_keeps_contributions_and_equity() {
+    let ps = [("A", dec!(100)), ("B", dec!(100))];
+    let sessions = [
+        sess(1, &ps, dec!(1)),
+        sess(2, &ps, dec!(1)),
+        sess(3, &ps, dec!(0)),
+    ];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(false)).unwrap();
+    assert_eq!(sim.total_contributed.amount(), dec!(400));
+    assert_eq!(sim.rebalances[2].plan.sip_budget.amount(), dec!(0));
+    assert_eq!(
+        sim.equity_curve[2].1.amount(),
+        sim.equity_curve[1].1.amount()
+    );
+
+    let fee =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &RateFee, &sip_cfg(false)).unwrap();
+    assert_eq!(fee.total_contributed.amount(), dec!(400));
+    assert!(fee.equity_curve[2].1.amount() <= fee.equity_curve[1].1.amount());
+}
+
+#[test]
+fn sip_negative_cases() {
+    let ps = [("A", dec!(100)), ("B", dec!(100))];
+    let cfg = sip_cfg(false);
+    let bad = |r: Result<_, AllocationError>| matches!(r, Err(AllocationError::InvalidArgument(_)));
+    assert!(bad(simulate_equal_weight_lot_sip(
+        inr(dec!(0)),
+        &[],
+        &ZeroFee,
+        &cfg
+    )
+    .map(|_| ())));
+    let same = [sess(2, &ps, dec!(1)), sess(2, &ps, dec!(1))];
+    assert!(bad(simulate_equal_weight_lot_sip(
+        inr(dec!(0)),
+        &same,
+        &ZeroFee,
+        &cfg
+    )
+    .map(|_| ())));
+    let back = [sess(3, &ps, dec!(1)), sess(2, &ps, dec!(1))];
+    assert!(bad(simulate_equal_weight_lot_sip(
+        inr(dec!(0)),
+        &back,
+        &ZeroFee,
+        &cfg
+    )
+    .map(|_| ())));
+    let one = [sess(1, &ps, dec!(1))];
+    let usd = Money::new(dec!(1000), Currency::Usd);
+    assert!(bad(simulate_equal_weight_lot_sip(
+        usd, &one, &ZeroFee, &cfg
+    )
+    .map(|_| ())));
+    let empty_prices = [sess(1, &[], dec!(1))];
+    assert!(bad(simulate_equal_weight_lot_sip(
+        inr(dec!(0)),
+        &empty_prices,
+        &ZeroFee,
+        &cfg
+    )
+    .map(|_| ())));
+}
+
+proptest! {
+    #[test]
+    fn sip_invariants_hold(
+        raw in prop::collection::vec(1u32..3000, 2..=4),
+        cash in 0u32..100_000,
+        lots in prop::collection::vec(0u32..4, 2..=4),
+    ) {
+        let names: Vec<(String, Decimal)> = raw
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("S{i}"), Decimal::from(*p)))
+            .collect();
+        let sessions: Vec<LotSipSession> = lots
+            .iter()
+            .enumerate()
+            .map(|(i, l)| LotSipSession {
+                date: day(i as u32 + 1),
+                prices: names.iter().map(|(k, v)| (id(k), px(*v))).collect(),
+                lots: Decimal::from(*l),
+            })
+            .collect();
+        let run = || simulate_equal_weight_lot_sip(
+            inr(Decimal::from(cash)), &sessions, &RateFee, &sip_cfg(false),
+        ).unwrap();
+        let sim = run();
+        prop_assert!(sim.final_cash.amount() >= Decimal::ZERO);
+        for r in &sim.rebalances {
+            prop_assert!(r.plan.cash_after.amount() >= Decimal::ZERO);
+        }
+        for q in sim.final_holdings.values() {
+            prop_assert_eq!(q.value(), q.value().floor());
+        }
+        let fees: Decimal = sim.rebalances.iter().map(|r| r.plan.fees.amount()).sum();
+        let final_equity = sim.equity_curve.last().unwrap().1.amount();
+        prop_assert_eq!(sim.total_contributed.amount() - fees, final_equity);
+        prop_assert_eq!(sim, run());
     }
 }

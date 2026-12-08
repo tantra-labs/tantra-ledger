@@ -22,12 +22,13 @@
    - Multi-session `simulate_equal_weight_lot_sip(...)` tolerating late listings (`missing_on_step` excluded from that session's target denominator without failing the run) and returning equity curve, rebalance diffs, final holdings, `ignored_unaffordable`, `never_held`, and `xirr`/`twrr` metrics.
 2. Compile cleanly on `wasm32-unknown-unknown` and add `tests/lot_rebalance_tests.rs` + `proptest` invariants (non-negative cash, whole-share quantities, conservation of cash + market value + fees).
 
-## Done (slice 1)
+## Done
 
-`crates/tantra-ledger/src/allocation/lot_rebalance.rs`: `rebalance_equal_weight_lot_pool` (sells-before-buys, largest-shortfall-first, `FeeSchedulePort` fees, optional residual sweep) and `prune_unaffordable_first_tranche`; tests `tests/allocation_lot_rebalance_tests.rs` (golden, fee conservation, negatives, proptest).
+- Slice 1 (`3cfa93f`): `rebalance_equal_weight_lot_pool`, `prune_unaffordable_first_tranche` in `crates/tantra-ledger/src/allocation/lot_rebalance.rs`.
+- Slice 2: `simulate_equal_weight_lot_sip` over caller-supplied dated `LotSipSession`s (late listings tolerated, first-session pruning, equity curve, `xirr`/`twrr`); fixed `target_quantities` to report post-trade quantities. Tests: `tests/allocation_lot_rebalance_tests.rs` (15, incl. proptests).
 
 ## Remaining
 
-1. `simulate_equal_weight_lot_sip` (multi-session, late-listing tolerance, equity curve, `xirr`/`twrr`, `never_held`).
-2. Cashless post-SIP rebalance driven by core 0014 `rebalance_after_sip`.
-3. Close once consumers (runtime 0056, ui 0015, ui-web 0093) land.
+1. Holdings absent from a session's prices are valued at zero in that session's equity point (documented limitation); carry last known price or flag it.
+2. `never_held` means "zero quantity at end", not "ever held"; add an ever-held set if consumers need it.
+3. Consumers build `LotSipSession`s from core 0014 schedules (`rebalance_after_sip` cashless sessions): runtime 0056, ui 0015, ui-web 0093. Close once they land.
