@@ -10,6 +10,9 @@
 //! * [`compute_concentration_snapshot`] summarizes a valued book: weights
 //!   (over invested value), HHI, effective N, sector / underlying weights and
 //!   optional Euler risk shares.
+//! * [`compute_signed_concentration_snapshot`], [`apply_trades_signed`] and
+//!   [`compute_signed_impact_delta`] are the opt-in signed (short / margin)
+//!   variants over gross exposure (gap 0025).
 //! * [`apply_trades`] moves a book through proposed trades at their prices
 //!   (fees excluded; total equity is conserved).
 //! * [`compute_impact_delta`] compares before / after snapshots and builds the
@@ -22,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use tantra_core::{
-    AccumulationFlag, AccumulationKind, InstrumentWeight, MarginalCorrelation, OrderSide,
+    AccumulationFlag, AccumulationKind, Currency, InstrumentWeight, MarginalCorrelation, OrderSide,
     PortfolioImpactDelta, PortfolioImpactDeltaParts, Sector, SectorWeight,
 };
 
@@ -223,6 +226,76 @@ pub fn compute_concentration_snapshot(
             }
         }
     }
+    snapshot_from_weights(
+        currency,
+        invested,
+        total_equity,
+        weights,
+        classifications,
+        cov,
+    )
+}
+
+/// Validates a signed book (gap 0025): positions may be negative (shorts),
+/// currencies must match, and cash may be negative only when
+/// `allow_negative_cash` (margin financing).
+fn check_signed_book(
+    book: &BookValuation,
+    allow_negative_cash: bool,
+) -> Result<(), AllocationError> {
+    let currency = book.cash.currency();
+    if book.positions.values().any(|m| m.currency() != currency) {
+        return Err(invalid("mixed currencies in book"));
+    }
+    if !allow_negative_cash && book.cash.amount() < Decimal::ZERO {
+        return Err(invalid("negative cash"));
+    }
+    Ok(())
+}
+
+/// Signed-book counterpart of [`compute_concentration_snapshot`] (gap 0025).
+///
+/// Weights are over gross exposure `Σ|vᵢ|` (`|vᵢ| / gross`, zero omitted) so
+/// they sum to 1, matching `tantra-risk`'s concentration gate; `invested` is
+/// the gross exposure and `total_equity = Σvᵢ + cash` (signed). HHI,
+/// effective N, sector / underlying weights and Euler risk shares are computed
+/// over the gross weights. Negative cash is accepted (margin-financed books).
+/// For long-only books the result equals [`compute_concentration_snapshot`].
+pub fn compute_signed_concentration_snapshot(
+    book: &BookValuation,
+    classifications: &BTreeMap<InstrumentId, InstrumentClassification>,
+    cov: Option<&Covariance>,
+) -> Result<ConcentrationSnapshot, AllocationError> {
+    check_signed_book(book, true)?;
+    let currency = book.cash.currency();
+    let gross = checked_sum(
+        book.positions.values().map(|m| m.amount().abs()),
+        "gross exposure",
+    )?;
+    let net = checked_sum(book.positions.values().map(|m| m.amount()), "net exposure")?;
+    let total_equity = checked(net.checked_add(book.cash.amount()), "total equity")?;
+
+    let mut weights = BTreeMap::new();
+    if gross > Decimal::ZERO {
+        for (id, money) in &book.positions {
+            if !money.amount().is_zero() {
+                weights.insert(id.clone(), money.amount().abs() / gross);
+            }
+        }
+    }
+    snapshot_from_weights(currency, gross, total_equity, weights, classifications, cov)
+}
+
+/// Builds a snapshot from already-computed gross `weights` (shared by the
+/// long-only and signed entry points).
+fn snapshot_from_weights(
+    currency: Currency,
+    invested: Decimal,
+    total_equity: Decimal,
+    weights: BTreeMap<InstrumentId, Decimal>,
+    classifications: &BTreeMap<InstrumentId, InstrumentClassification>,
+    cov: Option<&Covariance>,
+) -> Result<ConcentrationSnapshot, AllocationError> {
     let hhi: Decimal = weights.values().map(|w| *w * *w).sum();
     let effective_n = if hhi.is_zero() {
         Decimal::ZERO
@@ -318,6 +391,61 @@ pub fn apply_trades(
                     positions.insert(trade.instrument.clone(), left);
                 }
             }
+        }
+    }
+    Ok(BookValuation {
+        positions: positions
+            .into_iter()
+            .map(|(id, v)| (id, Money::new(v, currency)))
+            .collect(),
+        cash: Money::new(cash, currency),
+    })
+}
+
+/// Signed-book counterpart of [`apply_trades`] (gap 0025). A buy raises a
+/// position's signed value by the notional (a buy against a short reduces
+/// `|v|` and may flip it long); a sell lowers it (opening or extending a
+/// short). Cash moves by `-notional` on a buy and `+notional` on a sell, and
+/// may go negative only when `allow_margin`. Total equity is conserved and
+/// positions reaching exactly zero are dropped.
+pub fn apply_trades_signed(
+    book: &BookValuation,
+    trades: &[ProposedTrade],
+    allow_margin: bool,
+) -> Result<BookValuation, AllocationError> {
+    check_signed_book(book, allow_margin)?;
+    let currency = book.cash.currency();
+    let mut positions: BTreeMap<InstrumentId, Decimal> = book
+        .positions
+        .iter()
+        .map(|(id, m)| (id.clone(), m.amount()))
+        .collect();
+    let mut cash = book.cash.amount();
+    for trade in trades {
+        let notional = checked(
+            trade.price.value().checked_mul(trade.quantity.value()),
+            "trade notional",
+        )?;
+        let (cash_delta, value_delta) = match trade.side {
+            OrderSide::Buy => (-notional, notional),
+            OrderSide::Sell => (notional, -notional),
+        };
+        cash = checked(cash.checked_add(cash_delta), "cash")?;
+        if cash < Decimal::ZERO && !allow_margin {
+            return Err(invalid("insufficient cash for proposed trades"));
+        }
+        if notional.is_zero() {
+            continue;
+        }
+        let held = positions
+            .get(&trade.instrument)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        let updated = checked(held.checked_add(value_delta), "position value")?;
+        if updated.is_zero() {
+            positions.remove(&trade.instrument);
+        } else {
+            positions.insert(trade.instrument.clone(), updated);
         }
     }
     Ok(BookValuation {
@@ -466,14 +594,62 @@ pub fn compute_impact_delta(
     limits: &ConcentrationLimits,
     cov: Option<&Covariance>,
 ) -> Result<ConcentrationImpact, AllocationError> {
+    impact_delta_with(
+        current,
+        proposed_trades,
+        classifications,
+        limits,
+        cov,
+        apply_trades,
+        compute_concentration_snapshot,
+    )
+}
+
+/// Signed-book counterpart of [`compute_impact_delta`] (gap 0025): shorts are
+/// allowed, weights are gross, and cash may go negative only when
+/// `allow_margin`. Marginal correlations use the gross weights.
+pub fn compute_signed_impact_delta(
+    current: &BookValuation,
+    proposed_trades: &[ProposedTrade],
+    classifications: &BTreeMap<InstrumentId, InstrumentClassification>,
+    limits: &ConcentrationLimits,
+    cov: Option<&Covariance>,
+    allow_margin: bool,
+) -> Result<ConcentrationImpact, AllocationError> {
+    impact_delta_with(
+        current,
+        proposed_trades,
+        classifications,
+        limits,
+        cov,
+        |book, trades| apply_trades_signed(book, trades, allow_margin),
+        compute_signed_concentration_snapshot,
+    )
+}
+
+type SnapshotFn = fn(
+    &BookValuation,
+    &BTreeMap<InstrumentId, InstrumentClassification>,
+    Option<&Covariance>,
+) -> Result<ConcentrationSnapshot, AllocationError>;
+
+fn impact_delta_with(
+    current: &BookValuation,
+    proposed_trades: &[ProposedTrade],
+    classifications: &BTreeMap<InstrumentId, InstrumentClassification>,
+    limits: &ConcentrationLimits,
+    cov: Option<&Covariance>,
+    apply: impl FnOnce(&BookValuation, &[ProposedTrade]) -> Result<BookValuation, AllocationError>,
+    snapshot: SnapshotFn,
+) -> Result<ConcentrationImpact, AllocationError> {
     check_limit("single-name", limits.max_single_name)?;
     check_limit("sector", limits.max_sector)?;
     if let Some(u) = limits.max_underlying {
         check_limit("underlying", u)?;
     }
-    let after_book = apply_trades(current, proposed_trades)?;
-    let before = compute_concentration_snapshot(current, classifications, cov)?;
-    let after = compute_concentration_snapshot(&after_book, classifications, cov)?;
+    let after_book = apply(current, proposed_trades)?;
+    let before = snapshot(current, classifications, cov)?;
+    let after = snapshot(&after_book, classifications, cov)?;
     let correlations = match cov {
         Some(cov) => marginal_correlations(&before, proposed_trades, cov)?,
         None => Vec::new(),

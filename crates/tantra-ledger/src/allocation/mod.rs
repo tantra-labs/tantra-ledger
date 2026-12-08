@@ -85,8 +85,9 @@ pub use cashflow_mpo::{
 };
 pub use concentration::{
     BookValuation, ConcentrationImpact, ConcentrationLimits, ConcentrationSnapshot, Covariance,
-    InstrumentClassification, ProposedTrade, apply_trades, compute_concentration_snapshot,
-    compute_impact_delta, euler_risk_shares,
+    InstrumentClassification, ProposedTrade, apply_trades, apply_trades_signed,
+    compute_concentration_snapshot, compute_impact_delta, compute_signed_concentration_snapshot,
+    compute_signed_impact_delta, euler_risk_shares,
 };
 pub use constraints::{
     GROUP_TOLERANCE, GroupBound, PreparedConstraints, prepare_constraints,

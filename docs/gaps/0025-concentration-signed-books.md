@@ -27,3 +27,12 @@ Plan 0007 (gap 0023) scoped the concentration math to long-only delivery books (
    cash may go negative only behind an explicit margin flag.
 3. Property tests: long-only books produce byte-identical results to today; gross weights sum to 1.
 4. Remove the `tantra-runtime` A3b workaround (`short_impact_unsupported`) and the `|value|` feed.
+
+## Progress
+
+- Ledger signed API done (items 1-3), additive and opt-in; the long-only API is unchanged:
+  `compute_signed_concentration_snapshot`, `apply_trades_signed(book, trades, allow_margin)`,
+  `compute_signed_impact_delta(.., allow_margin)` in `allocation::concentration`
+  (tests: `tests/allocation_concentration_signed_tests.rs`).
+- Remaining: `tantra-runtime` A3b workaround removal (item 4: drop `short_impact_unsupported` and
+  the `|value|` feed) and adoption of the signed API there. Status stays open.
