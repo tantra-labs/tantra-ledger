@@ -21,3 +21,13 @@
    - First-allocation `prune_unaffordable_first_tranche(...)` returning `(active_universe, ignored_unaffordable)` when `ignore_unaffordable` is enabled.
    - Multi-session `simulate_equal_weight_lot_sip(...)` tolerating late listings (`missing_on_step` excluded from that session's target denominator without failing the run) and returning equity curve, rebalance diffs, final holdings, `ignored_unaffordable`, `never_held`, and `xirr`/`twrr` metrics.
 2. Compile cleanly on `wasm32-unknown-unknown` and add `tests/lot_rebalance_tests.rs` + `proptest` invariants (non-negative cash, whole-share quantities, conservation of cash + market value + fees).
+
+## Done (slice 1)
+
+`crates/tantra-ledger/src/allocation/lot_rebalance.rs`: `rebalance_equal_weight_lot_pool` (sells-before-buys, largest-shortfall-first, `FeeSchedulePort` fees, optional residual sweep) and `prune_unaffordable_first_tranche`; tests `tests/allocation_lot_rebalance_tests.rs` (golden, fee conservation, negatives, proptest).
+
+## Remaining
+
+1. `simulate_equal_weight_lot_sip` (multi-session, late-listing tolerance, equity curve, `xirr`/`twrr`, `never_held`).
+2. Cashless post-SIP rebalance driven by core 0014 `rebalance_after_sip`.
+3. Close once consumers (runtime 0056, ui 0015, ui-web 0093) land.

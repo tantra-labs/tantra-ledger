@@ -76,6 +76,7 @@ pub use tantra_core::{InstrumentId, Money, Price, Quantity};
 pub mod cashflow_mpo;
 pub mod concentration;
 pub mod constraints;
+pub mod lot_rebalance;
 pub mod mpo;
 
 pub use cashflow_mpo::{
@@ -92,6 +93,10 @@ pub use constraints::{
     project_group_box_simplex, satisfies,
 };
 
+pub use lot_rebalance::{
+    EqualWeightRebalancePlan, RebalanceConfig, prune_unaffordable_first_tranche,
+    rebalance_equal_weight_lot_pool,
+};
 pub use mpo::{MpoConfig, MpoResult, MpoStep, multi_period_optimize};
 
 /// Convergence tolerance for the numerical loops (risk parity fixed point,
