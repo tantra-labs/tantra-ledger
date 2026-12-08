@@ -344,7 +344,8 @@ pub enum FillOutcome {
 
 /// Lifecycle event applied to an order through [`OrderStateMachine::apply`].
 ///
-/// `ReplaceRequested`/`ReplaceAcked` are deferred (gap 0016, Remaining).
+/// A replace (quantity amend) is a side request like a cancel: state is
+/// unchanged and fills stay accepted until the broker acks or rejects it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OrderEvent {
@@ -362,6 +363,16 @@ pub enum OrderEvent {
     CancelRejected,
     /// The order expired at the venue.
     Expire,
+    /// A quantity amend was sent to the broker; state is unchanged and fills
+    /// stay accepted. Replaces any earlier pending replace.
+    ReplaceRequested {
+        /// Requested new total order quantity (must exceed the filled quantity).
+        new_quantity: Quantity,
+    },
+    /// Broker confirmed the pending replace; the target quantity changes.
+    ReplaceAcked,
+    /// Broker refused the pending replace; the order is unchanged.
+    ReplaceRejected,
 }
 
 /// One durable record of the OMS event log (gap 0019, slice A).
@@ -410,6 +421,9 @@ pub struct OrderBookSnapshot {
     pub orders: Vec<OrderEntry>,
     /// Orders with a pending cancel request.
     pub cancel_requested: Vec<ClientOrderId>,
+    /// Orders with a pending replace and the requested new quantity.
+    #[serde(default)]
+    pub pending_replace: Vec<(ClientOrderId, Quantity)>,
 }
 
 /// Errors from snapshot restore and event-log replay.
@@ -515,6 +529,7 @@ pub struct OrderStateMachine {
     orders: BTreeMap<ClientOrderId, OrderEntry>,
     /// Orders with a cancel request awaiting broker confirmation.
     cancel_requested: BTreeSet<ClientOrderId>,
+    pending_replace: BTreeMap<ClientOrderId, Quantity>,
 }
 
 impl Default for OrderStateMachine {
@@ -531,6 +546,7 @@ impl OrderStateMachine {
             schema_version: OMS_SNAPSHOT_SCHEMA_VERSION,
             orders: self.orders.values().cloned().collect(),
             cancel_requested: self.cancel_requested.iter().copied().collect(),
+            pending_replace: self.pending_replace.iter().map(|(k, v)| (*k, *v)).collect(),
         }
     }
 
@@ -578,9 +594,16 @@ impl OrderStateMachine {
                 }
             }
         }
+        let mut pending_replace = BTreeMap::new();
+        for (id, qty) in snapshot.pending_replace {
+            if orders.get(&id).is_some_and(|e| !e.is_terminal()) {
+                pending_replace.insert(id, qty);
+            }
+        }
         Ok(Self {
             orders,
             cancel_requested,
+            pending_replace,
         })
     }
 
@@ -675,6 +698,11 @@ impl OrderStateMachine {
                 self.cancel_acked(client_order_id, now)?;
             }
             OrderEvent::CancelRejected => self.cancel_rejected(client_order_id)?,
+            OrderEvent::ReplaceRequested { new_quantity } => {
+                self.request_replace(client_order_id, *new_quantity)?;
+            }
+            OrderEvent::ReplaceAcked => self.replace_acked(client_order_id, now)?,
+            OrderEvent::ReplaceRejected => self.replace_rejected(client_order_id)?,
             OrderEvent::Expire => {
                 self.expire_order(client_order_id, now)?;
             }
@@ -689,6 +717,7 @@ impl OrderStateMachine {
         Self {
             orders: BTreeMap::new(),
             cancel_requested: BTreeSet::new(),
+            pending_replace: BTreeMap::new(),
         }
     }
 
@@ -905,6 +934,7 @@ impl OrderStateMachine {
     ) -> Result<OrderAck, OrderError> {
         let ack = self.terminate(client_order_id, OrderStatus::Cancelled, now)?;
         self.cancel_requested.remove(client_order_id);
+        self.pending_replace.remove(client_order_id);
         Ok(ack)
     }
 
@@ -953,6 +983,94 @@ impl OrderStateMachine {
         Ok(())
     }
 
+    /// Record that a quantity amend was sent to the broker. The order state
+    /// does not change and fills keep applying. Replaces any earlier pending
+    /// replace.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown,
+    /// [`OrderError::OrderNotActive`] when terminal,
+    /// [`OrderError::InvalidParameters`] unless `new_quantity` exceeds the
+    /// filled quantity.
+    pub fn request_replace(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        new_quantity: Quantity,
+    ) -> Result<(), OrderError> {
+        let entry = self
+            .orders
+            .get(client_order_id)
+            .ok_or(OrderError::OrderNotFound(*client_order_id))?;
+        if entry.is_terminal() {
+            return Err(OrderError::OrderNotActive {
+                order_id: *client_order_id,
+                status: entry.state,
+            });
+        }
+        if new_quantity.value() <= entry.filled_quantity.value() {
+            return Err(OrderError::InvalidParameters);
+        }
+        self.pending_replace.insert(*client_order_id, new_quantity);
+        Ok(())
+    }
+
+    /// Broker confirmed the pending replace: the target quantity becomes the
+    /// requested one.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown,
+    /// [`OrderError::InvalidParameters`] without a pending replace, or when
+    /// late fills now reach the requested quantity (the pending replace is
+    /// cleared).
+    pub fn replace_acked(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        now: DateTime<Utc>,
+    ) -> Result<(), OrderError> {
+        if !self.orders.contains_key(client_order_id) {
+            return Err(OrderError::OrderNotFound(*client_order_id));
+        }
+        let new_quantity = self
+            .pending_replace
+            .remove(client_order_id)
+            .ok_or(OrderError::InvalidParameters)?;
+        let entry = self
+            .orders
+            .get_mut(client_order_id)
+            .ok_or(OrderError::OrderNotFound(*client_order_id))?;
+        if new_quantity.value() <= entry.filled_quantity.value() {
+            return Err(OrderError::InvalidParameters);
+        }
+        entry.target_quantity = new_quantity;
+        entry.updated_at = now;
+        Ok(())
+    }
+
+    /// Broker refused the replace: clear the pending request; the order is
+    /// unchanged.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown.
+    pub fn replace_rejected(&mut self, client_order_id: &ClientOrderId) -> Result<(), OrderError> {
+        if !self.orders.contains_key(client_order_id) {
+            return Err(OrderError::OrderNotFound(*client_order_id));
+        }
+        self.pending_replace.remove(client_order_id);
+        Ok(())
+    }
+
+    /// Whether a replace request is awaiting broker confirmation.
+    #[must_use]
+    pub fn is_replace_pending(&self, client_order_id: &ClientOrderId) -> bool {
+        self.pending_replace.contains_key(client_order_id)
+    }
+
+    /// The requested new quantity of a pending replace, if any.
+    #[must_use]
+    pub fn pending_replace_quantity(&self, client_order_id: &ClientOrderId) -> Option<Quantity> {
+        self.pending_replace.get(client_order_id).copied()
+    }
+
     /// Apply a validity expiry (day / IOC remainder): move an active order to
     /// `Expired`. Legal from `PendingNew`, `New` and `PartiallyFilled`.
     ///
@@ -966,6 +1084,7 @@ impl OrderStateMachine {
     ) -> Result<OrderAck, OrderError> {
         let ack = self.terminate(client_order_id, OrderStatus::Expired, now)?;
         self.cancel_requested.remove(client_order_id);
+        self.pending_replace.remove(client_order_id);
         Ok(ack)
     }
 
@@ -981,7 +1100,9 @@ impl OrderStateMachine {
         client_order_id: &ClientOrderId,
         now: DateTime<Utc>,
     ) -> Result<OrderAck, OrderError> {
-        self.terminate(client_order_id, OrderStatus::Rejected, now)
+        let ack = self.terminate(client_order_id, OrderStatus::Rejected, now)?;
+        self.pending_replace.remove(client_order_id);
+        Ok(ack)
     }
 
     /// Apply a broker acknowledgement: `PendingNew -> New`. Any later state
@@ -1164,6 +1285,7 @@ impl OrderStateMachine {
         }
         if state == OrderStatus::Filled {
             self.cancel_requested.remove(&client_order_id);
+            self.pending_replace.remove(&client_order_id);
         }
         Ok(FillOutcome::Applied {
             state,
