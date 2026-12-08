@@ -1095,7 +1095,7 @@ impl TaxCalculator {
     /// the per-segment exchange turnover tables: `Exchange::Nse` and
     /// `Exchange::Bse` use the two cash-segment rates; the derivative
     /// segments `Nfo`, `Mcx` and `Cds` look their per-side rate up from
-    /// `tantra-market-finance::india::costs::segments` (the Decimal tariff
+    /// `tantra-market-compute::finance::india::costs::segments` (the Decimal tariff
     /// tables fed by plan 0005's researched exchange circulars) keyed by
     /// product — the NSE cash-segment fallback is gone (gap 0009).
     pub fn compute_charges(
@@ -1117,7 +1117,7 @@ impl TaxCalculator {
         let exchange_turnover = match exchange {
             tantra_core::Exchange::Nse => Self::nse_turnover_charges(notional),
             tantra_core::Exchange::Bse => Self::bse_turnover_charges(notional),
-            // NFO / MCX / CDS: per-segment rate from tantra-market-finance.
+            // NFO / MCX / CDS: per-segment rate from tantra-market-compute.
             tantra_core::Exchange::Nfo
             | tantra_core::Exchange::Mcx
             | tantra_core::Exchange::Cds => {

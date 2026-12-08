@@ -364,7 +364,7 @@ fn test_compute_charges_uses_bse_exchange_selection() {
 #[test]
 fn test_compute_charges_uses_per_segment_rates_for_derivatives() {
     // Gap 0009 (plan 0005): NFO / MCX / CDS now carry their own per-segment
-    // exchange turnover tables (fed from tantra-market-finance) instead of
+    // exchange turnover tables (fed from tantra-market-compute) instead of
     // falling back to the NSE cash-segment rate. Futures charge on contract
     // value, options on premium.
     let price = dec!(1000.00);

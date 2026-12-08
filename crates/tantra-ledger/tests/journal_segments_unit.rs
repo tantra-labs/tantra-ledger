@@ -1,5 +1,5 @@
 //! Per-segment (NFO/MCX/CDS) exchange turnover fee tables (gap 0009, plan
-//! 0005): the provider-side answer in `tantra-market-finance::india::costs`
+//! 0005): the provider-side answer in `tantra-market-compute::finance::india::costs`
 //! that the ledger journal consumes so it stops billing derivative segments at
 //! the NSE cash-segment rate. Rates are pinned from the researched circulars
 //! (tantra-ledger plan 0005 Appendix A, verified 2026-11-13).

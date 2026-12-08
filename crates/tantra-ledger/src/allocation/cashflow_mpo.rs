@@ -18,7 +18,7 @@
 //! 5. carries the unspent remainder forward.
 //!
 //! Fees come from a [`FeeSchedulePort`] (implemented in L2
-//! `tantra-market-finance`; this L1 crate depends only on the port). The
+//! `tantra-market-compute`; this L1 crate depends only on the port). The
 //! dated [`CashFlowMpoPlan::contributions`] feed
 //! `tantra-ledger-performance::xirr`.
 //!
