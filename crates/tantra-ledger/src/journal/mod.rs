@@ -318,6 +318,95 @@ impl Transaction {
     }
 }
 
+impl Transaction {
+    /// Build a validated transaction from [`Money`] legs (gap 0018(b)).
+    ///
+    /// Every leg must be INR (the ledger's denomination; mixed or foreign
+    /// currency yields [`LedgerError::InvalidAmount`]). Repeated accounts on a
+    /// side are summed; the remaining rules are those of [`Transaction::try_new`].
+    ///
+    /// # Errors
+    /// [`LedgerError::InvalidAmount`] or [`LedgerError::UnknownAccount`].
+    pub fn try_from_money_legs(
+        id: impl Into<String>,
+        timestamp: DateTime<Utc>,
+        debits: impl IntoIterator<Item = (AccountCode, tantra_core::Money)>,
+        credits: impl IntoIterator<Item = (AccountCode, tantra_core::Money)>,
+        description: impl Into<String>,
+    ) -> Result<Self, LedgerError> {
+        fn collect(
+            legs: impl IntoIterator<Item = (AccountCode, tantra_core::Money)>,
+        ) -> Result<BTreeMap<AccountCode, Decimal>, LedgerError> {
+            let mut out: BTreeMap<AccountCode, Decimal> = BTreeMap::new();
+            for (account, money) in legs {
+                if money.currency() != tantra_core::Currency::Inr {
+                    return Err(LedgerError::InvalidAmount);
+                }
+                let slot = out.entry(account).or_insert(Decimal::ZERO);
+                *slot = slot
+                    .checked_add(money.amount())
+                    .ok_or(LedgerError::InvalidAmount)?;
+            }
+            Ok(out)
+        }
+        Self::try_new(
+            id,
+            timestamp,
+            collect(debits)?,
+            collect(credits)?,
+            description,
+        )
+    }
+}
+
+impl TryFrom<&Transaction> for crate::repository::JournalTransaction {
+    type Error = LedgerError;
+
+    /// Lift a journal transaction into the repository's `Money`-legged type
+    /// (gap 0018(d)); legs are INR and ordered by account code.
+    fn try_from(tx: &Transaction) -> Result<Self, LedgerError> {
+        tx.validate()?;
+        let legs = |m: &BTreeMap<AccountCode, Decimal>| {
+            m.iter()
+                .map(|(account, amount)| crate::repository::PostingEntry {
+                    account: account.clone(),
+                    amount: tantra_core::Money::inr(*amount),
+                })
+                .collect::<Vec<_>>()
+        };
+        Self::new(
+            tantra_core::TransactionId::new(tx.id.clone()),
+            tx.timestamp,
+            tx.description.clone(),
+            legs(&tx.debits),
+            legs(&tx.credits),
+        )
+        .map_err(|_| LedgerError::InvalidAmount)
+    }
+}
+
+impl TryFrom<&crate::repository::JournalTransaction> for Transaction {
+    type Error = LedgerError;
+
+    /// Lower a repository `JournalTransaction` into the journal type
+    /// (gap 0018(d)); non-INR legs are rejected and all rules of
+    /// [`Transaction::try_from_money_legs`] apply.
+    fn try_from(jt: &crate::repository::JournalTransaction) -> Result<Self, LedgerError> {
+        let legs = |v: &[crate::repository::PostingEntry]| {
+            v.iter()
+                .map(|p| (p.account.clone(), p.amount))
+                .collect::<Vec<_>>()
+        };
+        Self::try_from_money_legs(
+            jt.id.as_str(),
+            jt.timestamp,
+            legs(&jt.debits),
+            legs(&jt.credits),
+            jt.description.clone(),
+        )
+    }
+}
+
 /// Validate a transaction without posting it (same rules as
 /// [`DoubleEntryLedger::post`], minus the duplicate-id check).
 pub fn post_transaction(transaction: &Transaction) -> Result<(), LedgerError> {

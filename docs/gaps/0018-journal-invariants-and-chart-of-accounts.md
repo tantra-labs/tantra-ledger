@@ -1,6 +1,6 @@
 # 0018 — Double-entry journal: runtime-only balance checks, public mutable state, no tx-id idempotency
 
-**Status**: open
+**Status**: open (provider side done; awaits runtime consumers)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
 **Plan**: [0006](../plans/0006-design-review-2026-11.md)
 
@@ -32,7 +32,11 @@ Duplicate postings (retry after timeout) double-count cash and P&L; a stray `led
 - Slice B: product-aware holdings accounts (`HOLDINGS_EQUITY_INTRADAY`/`OPTIONS`/`FUTURES`, `AccountCode::holdings_for`, `record_buy_for`/`record_sell_for`, `total_holdings_balance`; `verify_accounting_identity` uses the total).
 - Slice C: (c) short booking as a negative holdings balance (`record_short_open_for`/`record_short_cover_for`); (e) `AccountKind::signed_balance` and `DoubleEntryLedger::natural_balance`.
 
+- Slice D (provider side of (a)/(b)/(d)): `Transaction::try_from_money_legs(id, ts, debits, credits, description)` takes `Money` legs (INR only; foreign/mixed currency -> `LedgerError::InvalidAmount`; repeated accounts summed; same validation as `try_new`); `TryFrom<&Transaction> for JournalTransaction` and `TryFrom<&JournalTransaction> for Transaction` unify the two models by conversion (`tests/journal_money_legs_tests.rs`, proptest round trip + balance).
+
 ## Remaining
+
+- **Locking is deferred until consumer migration**: `Transaction` public fields and the validate-only `post_transaction` stay ("to be locked after consumer migration"). Consumers building `Transaction` by literal: `tantra-runtime-backtest/src/engine.rs` (~525, ~1405) and `tantra-runtime-actors/src/portfolio.rs` (~258) -> migrate to `Transaction::try_new`/`try_from_money_legs` + `DoubleEntryLedger::post`, then privatize fields. The internal `Decimal` storage stays until the runtime moves to `Money` legs; a full single-type merge with `JournalTransaction` (plan 0006 R1) follows that.
 
 - (a) `Transaction` fields are still public and `post_transaction` is still a validate-only free function because `tantra-runtime-backtest/src/engine.rs` (~525, ~1405) and `tantra-runtime-actors/src/portfolio.rs` (~258) build `Transaction` by literal. Migrate them to `Transaction::try_new` + `DoubleEntryLedger::post`, then privatize the fields.
 - (b) Legs are bare `Decimal`, not `Money` (no currency check).

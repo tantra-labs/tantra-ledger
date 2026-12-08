@@ -14,8 +14,8 @@ the remaining future work is enumerated below.
 
 | # | Title | Severity | Status | Plan |
 |---|-------|----------|--------|------|
-| [0016](0016-oms-typestate-transitions.md) | OMS lifecycle runtime-checked only; mutators bypass `transition()` | high | open | [0006](../plans/0006-design-review-2026-11.md) |
-| [0018](0018-journal-invariants-and-chart-of-accounts.md) | Journal: public mutable state, no tx-id idempotency, no account kinds | high | open | [0006](../plans/0006-design-review-2026-11.md) |
+| [0016](0016-oms-typestate-transitions.md) | OMS lifecycle runtime-checked only; mutators bypass `transition()` | high | open (provider side done; awaits runtime consumers) | [0006](../plans/0006-design-review-2026-11.md) |
+| [0018](0018-journal-invariants-and-chart-of-accounts.md) | Journal: public mutable state, no tx-id idempotency, no account kinds | high | open (provider side done; awaits runtime consumers) | [0006](../plans/0006-design-review-2026-11.md) |
 | [0019](0019-event-log-and-snapshots.md) | No event log / snapshots; aggregates not serializable | high | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0021](0021-corporate-action-rounding.md) | Fractional-share handling in split/bonus/demerger unspecified | medium | open | [0006](../plans/0006-design-review-2026-11.md) |

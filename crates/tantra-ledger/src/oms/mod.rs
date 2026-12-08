@@ -461,7 +461,96 @@ pub struct Transition {
     pub fill: Option<FillOutcome>,
 }
 
+/// Raw field set used to rebuild an [`OrderEntry`] from persisted state via
+/// [`OrderEntry::restore`] (gap 0016(a)). Field meanings match [`OrderEntry`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderEntryParts {
+    /// See [`OrderEntry::client_order_id`].
+    pub client_order_id: ClientOrderId,
+    /// See [`OrderEntry::client_order_uuid`].
+    pub client_order_uuid: Uuid,
+    /// See [`OrderEntry::order_id`].
+    pub order_id: String,
+    /// See [`OrderEntry::state`].
+    pub state: OrderStatus,
+    /// See [`OrderEntry::target_quantity`].
+    pub target_quantity: Quantity,
+    /// See [`OrderEntry::filled_quantity`].
+    pub filled_quantity: Quantity,
+    /// See [`OrderEntry::created_at`].
+    pub created_at: DateTime<Utc>,
+    /// See [`OrderEntry::updated_at`].
+    pub updated_at: DateTime<Utc>,
+    /// See [`OrderEntry::avg_fill_price`].
+    pub avg_fill_price: Option<Price>,
+    /// See [`OrderEntry::total_fees`].
+    pub total_fees: Money,
+    /// See [`OrderEntry::total_commission`].
+    pub total_commission: Money,
+    /// See [`OrderEntry::exec_ids`].
+    pub exec_ids: BTreeSet<String>,
+}
+
 impl OrderEntry {
+    /// Rebuild an entry from persisted fields, validating its invariants.
+    ///
+    /// Checks: positive target; `filled <= target`; state/quantity
+    /// consistency (`PendingNew`/`New` unfilled, `PartiallyFilled` strictly
+    /// between 0 and target, `Filled` equal to target); average price present
+    /// iff anything filled; `updated_at >= created_at`; non-negative fees and
+    /// commission; `exec_ids` within [`MAX_FILLS_PER_ORDER`].
+    ///
+    /// # Errors
+    /// [`OrderLogError::Invalid`] naming the violated invariant.
+    pub fn restore(parts: OrderEntryParts) -> Result<Self, OrderLogError> {
+        let id = parts.client_order_id;
+        let bad = |why: &str| Err(OrderLogError::Invalid(format!("order {id}: {why}")));
+        let (target, filled) = (parts.target_quantity.value(), parts.filled_quantity.value());
+        if target <= Decimal::ZERO {
+            return bad("target quantity must be positive");
+        }
+        if filled > target {
+            return bad("filled quantity exceeds target");
+        }
+        let state_ok = match parts.state {
+            OrderStatus::PendingNew | OrderStatus::New => filled.is_zero(),
+            OrderStatus::PartiallyFilled => filled > Decimal::ZERO && filled < target,
+            OrderStatus::Filled => filled == target,
+            OrderStatus::Cancelled | OrderStatus::Rejected | OrderStatus::Expired => true,
+        };
+        if !state_ok {
+            return bad("state inconsistent with filled quantity");
+        }
+        if parts.avg_fill_price.is_some() != (filled > Decimal::ZERO) {
+            return bad("average fill price must be present iff quantity is filled");
+        }
+        if parts.updated_at < parts.created_at {
+            return bad("updated_at precedes created_at");
+        }
+        if parts.total_fees.amount() < Decimal::ZERO
+            || parts.total_commission.amount() < Decimal::ZERO
+        {
+            return bad("fees and commission must be non-negative");
+        }
+        if parts.exec_ids.len() > MAX_FILLS_PER_ORDER {
+            return bad("too many exec ids");
+        }
+        Ok(Self {
+            client_order_id: parts.client_order_id,
+            client_order_uuid: parts.client_order_uuid,
+            order_id: parts.order_id,
+            state: parts.state,
+            target_quantity: parts.target_quantity,
+            filled_quantity: parts.filled_quantity,
+            created_at: parts.created_at,
+            updated_at: parts.updated_at,
+            avg_fill_price: parts.avg_fill_price,
+            total_fees: parts.total_fees,
+            total_commission: parts.total_commission,
+            exec_ids: parts.exec_ids,
+        })
+    }
+
     /// Convenience for constructing a fresh (unfilled) entry.
     #[allow(clippy::too_many_arguments)]
     pub fn new(

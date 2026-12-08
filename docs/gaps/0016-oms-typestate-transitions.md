@@ -1,6 +1,6 @@
 # 0016 — OMS lifecycle is runtime-checked only; mutators bypass `transition()`
 
-**Status**: open
+**Status**: open (provider side done; awaits runtime consumers)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: high
 **Plan**: [0006](../plans/0006-design-review-2026-11.md)
 
@@ -35,7 +35,11 @@ Cancel-vs-fill races cannot be represented: a cancel sent while a fill is in fli
 - Slice B: `OrderEvent` + `Transition` + `OrderStateMachine::apply` single entry point; proptest over random event interleavings (`tests/oms_event_apply_tests.rs`: `filled <= target`, terminal states absorbing, only legal edges, replayed fill ids never double-count).
 - Slice C: `OrderEvent::{ReplaceRequested { new_quantity }, ReplaceAcked, ReplaceRejected}`; pending replace is a side map (state unchanged, fills still accepted), persisted in `OrderBookSnapshot.pending_replace` (`tests/oms_replace_tests.rs`).
 
+- Slice D (provider side of (a)/(d)): `OrderEntryParts` + validated `OrderEntry::restore(parts) -> Result<OrderEntry, OrderLogError>` (positive target, `filled <= target`, state/quantity consistency, avg price iff filled, `updated_at >= created_at`, non-negative costs, bounded `exec_ids`); `OrderBookSnapshot` (versioned, serde, carries `cancel_requested` + `pending_replace`) and `OrderStateMachine::to_snapshot`/`restore` already provide the persistence shape (`tests/oms_entry_restore_tests.rs`, proptest over state/quantity pairs).
+
 ## Remaining
+
+- **Locking is deferred until consumer migration**: public-literal construction and `pub` fields on `OrderEntry` stay as-is ("to be locked after consumer migration"). Consumers to migrate: `tantra-runtime-persistence/src/oms_restore.rs:194` (literal -> `OrderEntry::restore`), plus runtime readers of `entry.<field>`. Then privatize fields and add accessors.
 
 - (a) Make `OrderEntry` fields private with accessors. Blocked on `tantra-runtime-persistence/src/oms_restore.rs:194` building `OrderEntry` by literal and on runtime readers; needs a validated `OrderEntry::restore(..)` constructor plus a runtime migration.
 - (b) `tantra-runtime-actors/src/execution.rs` (~lines 181/205) must handle `FillOutcome::LateFill`.
