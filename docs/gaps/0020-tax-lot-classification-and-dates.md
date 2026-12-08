@@ -29,7 +29,8 @@ Wrong tax-bucket totals in the tax summary; intraday trades consume delivery cos
 ## Progress
 
 - Slice A done: item 2 partial (holding days now use the IST calendar date of the fill timestamp; `LotFill` unchanged) and item 3 (`LotMatch` / `AccountState::match_lots_with_remainder`; `match_lots` is a wrapper).
-- Remaining: product-aware `TaxLot` + holding threshold (needs tantra-core schema bump), `TaxSummary` rebuilt from `MatchedLot`s, remove sentinel `entry_date`.
+- Slice B done: item 1 (product-aware matching via a `LotClassification` side-map on `AccountState`, `set_lot_classification` / `lot_classification`, `match_lots_for_product`; the holding threshold comes from the classification, `None` = never long-term, unclassified = Delivery/365) and item 4 (`TaxSummary::from_matched_lots`; `from_fills` kept as the position-level average).
+- Remaining: item 5 (remove sentinel `entry_date`), blocked on migrating `HeldPosition::new` callers in tantra-ffi (`tantra-ffi-py/src/position.rs`) and later waves; tantra-runtime must populate classifications.
 
 ## Related
 

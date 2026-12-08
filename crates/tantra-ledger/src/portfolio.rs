@@ -1117,6 +1117,11 @@ pub struct AccountState {
     pub lots: Vec<TaxLot>,
     /// Applied corporate action digests for strict idempotency on replay.
     pub applied_corporate_actions: BTreeSet<ActionId>,
+    /// Optional per-lot product/holding-threshold classification (gap 0020
+    /// slice B). Lots without an entry are treated as delivery equity with
+    /// the default 365-day threshold. Absent in older serialized state.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lot_classifications: BTreeMap<tantra_core::LotId, tantra_core::LotClassification>,
 }
 
 impl AccountState {
@@ -1126,7 +1131,21 @@ impl AccountState {
             positions,
             lots: Vec::new(),
             applied_corporate_actions: BTreeSet::new(),
+            lot_classifications: BTreeMap::new(),
         }
+    }
+
+    /// Attach (or replace) the classification of a lot, keyed by its lot id.
+    pub fn set_lot_classification(&mut self, c: tantra_core::LotClassification) {
+        self.lot_classifications.insert(c.lot_id.clone(), c);
+    }
+
+    /// Classification of lot `id`, if one was set.
+    pub fn lot_classification(
+        &self,
+        id: &tantra_core::LotId,
+    ) -> Option<&tantra_core::LotClassification> {
+        self.lot_classifications.get(id)
     }
 
     /// Drop lots whose `remaining_quantity` is zero and return how many were
@@ -1139,6 +1158,8 @@ impl AccountState {
     pub fn compact_exhausted_lots(&mut self) -> usize {
         let before = self.lots.len();
         self.lots.retain(|lot| !lot.is_exhausted());
+        let live: BTreeSet<&tantra_core::LotId> = self.lots.iter().map(|l| &l.lot_id).collect();
+        self.lot_classifications.retain(|id, _| live.contains(id));
         before - self.lots.len()
     }
 
@@ -1517,13 +1538,34 @@ impl AccountState {
     /// period uses the IST calendar date of `fill.timestamp` so it is
     /// consistent with the exchange-local `entry_date` of lots (gap 0020).
     pub fn match_lots_with_remainder(&mut self, fill: &LotFill) -> LotMatch {
+        self.match_lots_filtered(fill, None)
+    }
+
+    /// Product-aware FIFO match (gap 0020 slice B): only lots whose effective
+    /// product equals `product` are eligible. The effective product is the
+    /// lot's [`tantra_core::LotClassification::product`], or
+    /// [`Product::Delivery`] when the lot is unclassified. Whatever cannot be
+    /// matched is reported in `unmatched_quantity`.
+    pub fn match_lots_for_product(&mut self, fill: &LotFill, product: Product) -> LotMatch {
+        self.match_lots_filtered(fill, Some(product))
+    }
+
+    fn match_lots_filtered(&mut self, fill: &LotFill, product_filter: Option<Product>) -> LotMatch {
         let mut matched_lots = Vec::new();
         let mut remaining_fill = fill.quantity.value();
         let fill_date = fill.timestamp.with_timezone(&ist_offset()).date_naive();
 
+        let classifications = &self.lot_classifications;
         for lot in self.lots.iter_mut() {
             if lot.instrument != fill.instrument || lot.is_exhausted() {
                 continue;
+            }
+            let classification = classifications.get(&lot.lot_id);
+            if let Some(want) = product_filter {
+                let effective = classification.map_or(Product::Delivery, |c| c.product);
+                if effective != want {
+                    continue;
+                }
             }
 
             // Only match against opposing side (Long vs Sell, Short vs Buy)
@@ -1550,7 +1592,10 @@ impl AccountState {
             let realized_pnl = Money::inr(pnl_unit * match_qty_dec);
 
             let holding_days = (fill_date - lot.entry_date).num_days();
-            let is_long_term = holding_days > 365;
+            let is_long_term = match classification {
+                Some(c) => c.is_long_term(holding_days),
+                None => holding_days > 365,
+            };
 
             matched_lots.push(MatchedLot {
                 lot_id: lot.lot_id.clone(),
@@ -1956,6 +2001,38 @@ pub struct TaxSummary {
 }
 
 impl TaxSummary {
+    /// Build a summary from per-lot match results (gap 0020 slice B).
+    ///
+    /// Short/long-term PnL are split by `MatchedLot::is_long_term`; the total
+    /// is their sum. `total_sold_qty` is the sum of matched quantities
+    /// truncated toward zero to `u64` (fractional quantity is dropped).
+    pub fn from_matched_lots(
+        matched: &[MatchedLot],
+        period_start: NaiveDate,
+        period_end: NaiveDate,
+    ) -> Self {
+        let mut short_term = Decimal::ZERO;
+        let mut long_term = Decimal::ZERO;
+        let mut qty = Decimal::ZERO;
+        for m in matched {
+            if m.is_long_term {
+                long_term += m.realized_pnl.amount();
+            } else {
+                short_term += m.realized_pnl.amount();
+            }
+            qty += m.matched_quantity.value();
+        }
+        let total_sold_qty = u64::try_from(qty.trunc().max(Decimal::ZERO)).unwrap_or(u64::MAX);
+        TaxSummary {
+            total_realized_pnl: Money::inr(short_term + long_term),
+            short_term_pnl: Money::inr(short_term),
+            long_term_pnl: Money::inr(long_term),
+            total_sold_qty,
+            period_start,
+            period_end,
+        }
+    }
+
     /// Generate a tax summary from a series of realized fills.
     /// Uses FIFO cost basis with holding period awareness.
     ///
@@ -1963,6 +2040,9 @@ impl TaxSummary {
     /// Corporate actions (splits, bonuses, dividends, demergers) that occurred
     /// before the fill date are applied to positions before computing FIFO cost basis.
     /// This ensures accurate cost basis tracking after corporate actions.
+    ///
+    /// Position-level average cost; for exact per-lot, product-aware totals
+    /// use [`TaxSummary::from_matched_lots`].
     pub fn from_fills(
         fills: &[(
             &AccountState,
