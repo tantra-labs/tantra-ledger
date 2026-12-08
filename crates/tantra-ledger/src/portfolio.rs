@@ -922,6 +922,66 @@ pub fn adjust_lot_for_demerger(
     })
 }
 
+/// Result of [`adjust_lot_for_demerger_with_policy`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DemergerAllocation {
+    /// New-instrument lot of whole shares; `None` when the entitlement rounds
+    /// down to zero shares (or the ratio is invalid).
+    pub lot: Option<TaxLot>,
+    /// Fractional entitlement (new instrument) to be liquidated as cash.
+    pub cash_in_lieu: Option<CashInLieu>,
+}
+
+/// [`adjust_lot_for_demerger`] with an explicit fractional-entitlement policy.
+///
+/// `Exact` returns the legacy lot unchanged with no cash event. With
+/// `FloorWholeShares` the new-instrument lot is floored to whole shares; the
+/// fraction becomes a [`CashInLieu`] on the new instrument whose `basis` is the
+/// basis attributable to the fraction, so retained basis plus cash basis equals
+/// the unrounded allocated basis. Sub-one-share entitlements yield no lot and
+/// the whole allocation becomes cash in lieu.
+pub fn adjust_lot_for_demerger_with_policy(
+    lot: &TaxLot,
+    new_instrument: InstrumentId,
+    allocation_numerator: u64,
+    allocation_denominator: u64,
+    cost_basis_allocation_pct: Decimal,
+    action_id: &ActionId,
+    policy: CorporateActionRounding,
+) -> DemergerAllocation {
+    let Some(mut new_lot) = adjust_lot_for_demerger(
+        lot,
+        new_instrument,
+        allocation_numerator,
+        allocation_denominator,
+        cost_basis_allocation_pct,
+        action_id,
+    ) else {
+        return DemergerAllocation {
+            lot: None,
+            cash_in_lieu: None,
+        };
+    };
+    if policy != CorporateActionRounding::Exact {
+        // Multiply-before-divide so e.g. 9 * 1/3 is exactly 3, not
+        // 2.999...97: repeating-decimal dust must not mint a fake fraction.
+        let (num, den) = (
+            Decimal::from(allocation_numerator),
+            Decimal::from(allocation_denominator),
+        );
+        new_lot.quantity =
+            Quantity::try_new(lot.quantity.value() * num / den).expect("non-negative quantity");
+        new_lot.remaining_quantity = Quantity::try_new(lot.remaining_quantity.value() * num / den)
+            .expect("non-negative quantity");
+    }
+    let cash_in_lieu = floor_lot_remainder(&mut new_lot, policy);
+    let keep = !new_lot.remaining_quantity.value().is_zero();
+    DemergerAllocation {
+        lot: keep.then_some(new_lot),
+        cash_in_lieu,
+    }
+}
+
 /// Reduce an existing lot's cost basis after a demerger: the lot keeps
 /// `(1 - cost_basis_allocation_pct)` of its original per-share basis. Quantity
 /// is untouched (the original scrip keeps all its shares); per-lot counterpart

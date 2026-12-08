@@ -1,0 +1,160 @@
+//! Demerger fractional-entitlement rounding policy (gap 0021).
+
+use chrono::{NaiveDate, TimeZone, Utc};
+use proptest::prelude::*;
+use rust_decimal::Decimal;
+use std::str::FromStr;
+use tantra_core::{AccountId, Money, Exchange, InstrumentId, PositionSide, Price, Quantity};
+use tantra_ledger::portfolio::{
+    ActionId, CorporateAction, CorporateActionRounding, TaxLot, adjust_lot_for_demerger,
+    adjust_lot_for_demerger_with_policy,
+};
+
+fn lot(qty: u64, price: &str) -> TaxLot {
+    TaxLot {
+        lot_id: "L1".into(),
+        account_id: AccountId::new("acct1"),
+        instrument: InstrumentId::try_new(Exchange::Nse, "PARENT").unwrap(),
+        side: PositionSide::Long,
+        entry_price: Price::from_rupees(price).unwrap(),
+        quantity: Quantity::from_u64(qty),
+        remaining_quantity: Quantity::from_u64(qty),
+        entry_date: NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
+        created_at: Utc.with_ymd_and_hms(2026, 1, 2, 9, 15, 0).unwrap(),
+    }
+}
+
+fn child() -> InstrumentId {
+    InstrumentId::try_new(Exchange::Nse, "CHILD").unwrap()
+}
+
+fn aid() -> ActionId {
+    ActionId::from_action(&CorporateAction::Dividend {
+        instrument: InstrumentId::try_new(Exchange::Nse, "PARENT").unwrap(),
+        amount_per_share: Money::inr(Decimal::ONE),
+        ex_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+        record_date: NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+        payment_date: NaiveDate::from_ymd_opt(2026, 3, 3).unwrap(),
+    })
+}
+
+#[test]
+fn exact_policy_matches_legacy_and_has_no_cash() {
+    let l = lot(7, "100");
+    let legacy = adjust_lot_for_demerger(&l, child(), 1, 3, Decimal::new(4, 1), &aid()).unwrap();
+    let out = adjust_lot_for_demerger_with_policy(
+        &l,
+        child(),
+        1,
+        3,
+        Decimal::new(4, 1),
+        &aid(),
+        CorporateActionRounding::Exact,
+    );
+    assert_eq!(out.lot.unwrap(), legacy);
+    assert!(out.cash_in_lieu.is_none());
+}
+
+#[test]
+fn floor_golden_7_shares_1_for_3() {
+    // 7 * 1/3 = 2.333.. -> 2 whole child shares + 0.333.. cash in lieu.
+    let l = lot(7, "100");
+    let pct = Decimal::new(4, 1);
+    let out = adjust_lot_for_demerger_with_policy(
+        &l,
+        child(),
+        1,
+        3,
+        pct,
+        &aid(),
+        CorporateActionRounding::FloorWholeShares,
+    );
+    let new_lot = out.lot.expect("whole shares retained");
+    let cash = out.cash_in_lieu.expect("fraction");
+    assert_eq!(new_lot.remaining_quantity.value(), Decimal::from(2));
+    assert_eq!(new_lot.quantity.value(), Decimal::from(2));
+    assert_eq!(cash.instrument, child());
+    let eps = Decimal::from_str("0.000000000000000001").unwrap();
+    let total = new_lot.entry_price.value() * Decimal::from(2) + cash.basis.amount();
+    assert!((total - Decimal::from(280)).abs() < eps); // 7*100*0.4
+}
+
+#[test]
+fn floor_below_one_share_drops_lot_entirely_into_cash() {
+    let l = lot(1, "100");
+    let out = adjust_lot_for_demerger_with_policy(
+        &l,
+        child(),
+        1,
+        3,
+        Decimal::new(4, 1),
+        &aid(),
+        CorporateActionRounding::FloorWholeShares,
+    );
+    assert!(out.lot.is_none());
+    let cash = out.cash_in_lieu.unwrap();
+    let eps = Decimal::from_str("0.000000000000000001").unwrap();
+    assert!((cash.basis.amount() - Decimal::from(40)).abs() < eps);
+}
+
+#[test]
+fn floor_whole_entitlement_has_no_cash() {
+    let l = lot(9, "100");
+    let out = adjust_lot_for_demerger_with_policy(
+        &l,
+        child(),
+        1,
+        3,
+        Decimal::new(4, 1),
+        &aid(),
+        CorporateActionRounding::FloorWholeShares,
+    );
+    assert!(out.cash_in_lieu.is_none());
+    assert_eq!(out.lot.unwrap().remaining_quantity.value(), Decimal::from(3));
+}
+
+#[test]
+fn invalid_ratio_yields_nothing() {
+    let out = adjust_lot_for_demerger_with_policy(
+        &lot(5, "10"),
+        child(),
+        0,
+        3,
+        Decimal::new(4, 1),
+        &aid(),
+        CorporateActionRounding::FloorWholeShares,
+    );
+    assert!(out.lot.is_none() && out.cash_in_lieu.is_none());
+}
+
+proptest! {
+    #[test]
+    fn entitlement_and_basis_conserved(
+        qty in 1u64..10_000, num in 1u64..9, den in 1u64..9, pct in 1u32..100, px in 1u32..100_000,
+    ) {
+        let l = lot(qty, &format!("{}.{:02}", px / 100, px % 100));
+        let pct = Decimal::new(pct as i64, 2);
+        let exact = adjust_lot_for_demerger_with_policy(
+            &l, child(), num, den, pct, &aid(), CorporateActionRounding::Exact);
+        let floor = adjust_lot_for_demerger_with_policy(
+            &l, child(), num, den, pct, &aid(), CorporateActionRounding::FloorWholeShares);
+        let exact_lot = exact.lot.unwrap();
+        let (fq, fb, kept_q, kept_basis) = match (&floor.lot, &floor.cash_in_lieu) {
+            (l2, c) => (
+                c.as_ref().map(|c| c.fractional_quantity.value()).unwrap_or_default(),
+                c.as_ref().map(|c| c.basis.amount()).unwrap_or_default(),
+                l2.as_ref().map(|x| x.remaining_quantity.value()).unwrap_or_default(),
+                l2.as_ref().map(|x| x.remaining_quantity.value() * x.entry_price.value()).unwrap_or_default(),
+            ),
+        };
+        // Entitlement conserved, retained shares whole, fraction < 1.
+        let qeps = Decimal::from_str("0.000000000000000001").unwrap();
+        prop_assert!((kept_q + fq - exact_lot.remaining_quantity.value()).abs() < qeps);
+        prop_assert_eq!(kept_q, kept_q.floor());
+        prop_assert!(fq < Decimal::ONE);
+        // Basis conserved within decimal dust.
+        let exact_basis = exact_lot.remaining_quantity.value() * exact_lot.entry_price.value();
+        let eps = Decimal::from_str("0.0000000001").unwrap();
+        prop_assert!((kept_basis + fb - exact_basis).abs() < eps);
+    }
+}

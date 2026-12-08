@@ -18,7 +18,7 @@ the remaining future work is enumerated below.
 | [0018](0018-journal-invariants-and-chart-of-accounts.md) | Journal: public mutable state, no tx-id idempotency, no account kinds | high | open (provider side done; awaits runtime consumers) | [0006](../plans/0006-design-review-2026-11.md) |
 | [0019](0019-event-log-and-snapshots.md) | No event log / snapshots; aggregates not serializable | high | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
-| [0021](0021-corporate-action-rounding.md) | Fractional-share handling in split/bonus/demerger unspecified | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
+| [0021](0021-corporate-action-rounding.md) | Fractional-share handling in split/bonus/demerger unspecified | medium | open (ledger rounding done; awaits core total-basis `Money` + runtime) | [0006](../plans/0006-design-review-2026-11.md) |
 | [0022](0022-bounded-state-and-snapshots.md) | Unbounded per-process maps; no eviction or rollover | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0025](0025-concentration-signed-books.md) | `concentration` rejects short positions / negative cash (no signed, gross-exposure books) | medium | open | consumer: `tantra-runtime` plan 0014 A3b |
 | [0026](0026-cashflow-mpo-serde-contract.md) | Cash-flow MPO inputs/plan (`HeldBook`, `CashFlowMpoStep`, `CashFlowMpoConfig`, `CashFlowMpoPlan`) have no serde/`JsonSchema` contract; blocks the Python binding | medium | open | consumer: `tantra-ffi` plan 0006 / gap 0012 |

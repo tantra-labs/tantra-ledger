@@ -1,6 +1,6 @@
 # 0021 — Fractional-share handling at split / bonus / demerger is unspecified
 
-**Status**: open
+**Status**: open (ledger side done except total-basis `Money`; awaits tantra-core and runtime)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0006](../plans/0006-design-review-2026-11.md)
 
@@ -29,4 +29,5 @@ Positions with non-integral quantities leak into `Quantity` consumers that expec
 ## Progress
 
 - Items 1 and 3 done for split/bonus: `CorporateActionRounding` (`Exact` default, `FloorWholeShares`) and `CashInLieu` (lot id, instrument, fractional quantity, basis `Money`) in `portfolio.rs`; `adjust_lot_for_split_with_policy` / `adjust_lot_for_bonus_with_policy` delegate to the legacy functions (Exact is unchanged) and return the cash-in-lieu event. Tests: `tests/portfolio_corporate_action_rounding_tests.rs` (golden bonus 1:3, split 3:2, basis-invariant proptest).
-- Remaining: demerger fractional entitlement; total-basis `Money` storage on `TaxLot` (needs a tantra-core change); runtime consumers adopting the policy and pricing the cash event.
+- Done (demerger): `adjust_lot_for_demerger_with_policy(lot, new_instrument, num, den, pct, &ActionId, policy) -> DemergerAllocation { lot: Option<TaxLot>, cash_in_lieu: Option<CashInLieu> }`. `Exact` equals the legacy function. `FloorWholeShares` floors the new-instrument lot (multiply-before-divide, so 9 x 1/3 is exactly 3), emits `CashInLieu` on the new instrument with the fraction's basis, and returns `lot: None` when the entitlement is below one share. Tests: `tests/portfolio_demerger_rounding_tests.rs` (golden, entitlement/basis-conservation proptest).
+- Remaining: total-basis `Money` storage on `TaxLot` (needs a tantra-core change); runtime consumers adopting the policy and pricing the cash event.
