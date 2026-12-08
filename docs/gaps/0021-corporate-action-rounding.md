@@ -25,3 +25,8 @@ Positions with non-integral quantities leak into `Quantity` consumers that expec
 ## Related
 
 - [0014 (closed)](README.md#closed-gaps) (same functions; land first), 0015 (closed, see README); root gap 0019 (corporate-action single source).
+
+## Progress
+
+- Items 1 and 3 done for split/bonus: `CorporateActionRounding` (`Exact` default, `FloorWholeShares`) and `CashInLieu` (lot id, instrument, fractional quantity, basis `Money`) in `portfolio.rs`; `adjust_lot_for_split_with_policy` / `adjust_lot_for_bonus_with_policy` delegate to the legacy functions (Exact is unchanged) and return the cash-in-lieu event. Tests: `tests/portfolio_corporate_action_rounding_tests.rs` (golden bonus 1:3, split 3:2, basis-invariant proptest).
+- Remaining: demerger fractional entitlement; total-basis `Money` storage on `TaxLot` (needs a tantra-core change); runtime consumers adopting the policy and pricing the cash event.

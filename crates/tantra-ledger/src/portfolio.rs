@@ -808,6 +808,76 @@ pub fn adjust_lot_for_bonus(lot: &mut TaxLot, ratio_numerator: u64, ratio_denomi
         Price::try_new(lot.entry_price.value() / multiplier).expect("non-negative price");
 }
 
+/// Fractional-share policy applied by the `*_with_policy` corporate-action
+/// helpers (gap 0021).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CorporateActionRounding {
+    /// Keep exact `Decimal` fractional quantities (legacy behaviour).
+    #[default]
+    Exact,
+    /// Floor holdings to whole shares; the fraction becomes a [`CashInLieu`].
+    FloorWholeShares,
+}
+
+/// Fractional entitlement liquidated as a cash event. The caller supplies the
+/// cash price later; `basis` is the cost basis attributable to the fraction,
+/// so retained lot basis plus `basis` equals the pre-flooring lot basis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CashInLieu {
+    pub lot_id: tantra_core::LotId,
+    pub instrument: InstrumentId,
+    pub fractional_quantity: Quantity,
+    pub basis: Money,
+}
+
+fn floor_lot_remainder(lot: &mut TaxLot, policy: CorporateActionRounding) -> Option<CashInLieu> {
+    if policy == CorporateActionRounding::Exact {
+        return None;
+    }
+    let exact_remaining = lot.remaining_quantity.value();
+    let exact_price = lot.entry_price.value();
+    let floored = exact_remaining.floor();
+    let fraction = exact_remaining - floored;
+    lot.quantity = Quantity::try_new(lot.quantity.value().floor()).expect("non-negative quantity");
+    if fraction.is_zero() {
+        return None;
+    }
+    let fraction_basis = fraction * exact_price;
+    let retained_basis = exact_remaining * exact_price - fraction_basis;
+    lot.remaining_quantity = Quantity::try_new(floored).expect("non-negative quantity");
+    if !floored.is_zero() {
+        lot.entry_price = Price::try_new(retained_basis / floored).expect("non-negative price");
+    }
+    Some(CashInLieu {
+        lot_id: lot.lot_id.clone(),
+        instrument: lot.instrument.clone(),
+        fractional_quantity: Quantity::try_new(fraction).expect("non-negative quantity"),
+        basis: Money::inr(fraction_basis),
+    })
+}
+
+/// [`adjust_lot_for_split`] with an explicit fractional-share policy.
+pub fn adjust_lot_for_split_with_policy(
+    lot: &mut TaxLot,
+    ratio_numerator: u64,
+    ratio_denominator: u64,
+    policy: CorporateActionRounding,
+) -> Option<CashInLieu> {
+    adjust_lot_for_split(lot, ratio_numerator, ratio_denominator);
+    floor_lot_remainder(lot, policy)
+}
+
+/// [`adjust_lot_for_bonus`] with an explicit fractional-share policy.
+pub fn adjust_lot_for_bonus_with_policy(
+    lot: &mut TaxLot,
+    ratio_numerator: u64,
+    ratio_denominator: u64,
+    policy: CorporateActionRounding,
+) -> Option<CashInLieu> {
+    adjust_lot_for_bonus(lot, ratio_numerator, ratio_denominator);
+    floor_lot_remainder(lot, policy)
+}
+
 /// Allocate a new demerged [`TaxLot`] out of an existing lot with a
 /// collision-free `{lot_id}:DM:{action_id}` identifier.
 ///
