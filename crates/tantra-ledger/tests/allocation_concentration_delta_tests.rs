@@ -2,12 +2,13 @@
 
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
-use tantra_core::{AccumulationKind, Currency, Exchange, OrderSide, Sector};
+use tantra_core::{Currency, Exchange, OrderSide, Sector};
 use tantra_ledger::allocation::{
     AllocationError, BookValuation, ConcentrationLimits, Covariance, InstrumentClassification,
     InstrumentId, Money, Price, ProposedTrade, Quantity, apply_trades,
     compute_concentration_snapshot, compute_impact_delta, euler_risk_shares,
 };
+use tantra_research::AccumulationKind;
 
 const TOL: Decimal = Decimal::from_parts(1, 0, 0, false, 9);
 

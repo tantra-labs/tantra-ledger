@@ -9,12 +9,13 @@ use proptest::prelude::*;
 use rust_decimal::Decimal;
 use tantra_core::Price;
 use tantra_core::{
-    Bar, BreakevenTrigger, EntryRule, Exchange, InstrumentId, Money, OrderSide, PlanSubject,
-    PlannerInputs, Quantity, RiskBudget, SizingMethod, SizingSpec, StopRule, TargetLadder,
-    TargetLeg, TargetTrigger, Timeframe, TradePlan, TradePlanSpec, TradePlanner, TrailRule,
-    TrailSpec,
+    Bar, Exchange, InstrumentId, Money, OrderSide, Quantity, RiskBudget, SizingMethod, Timeframe,
 };
 use tantra_ledger::oms::{TradeManager, TradeSnapshot};
+use tantra_research::{
+    BreakevenTrigger, EntryRule, PlanSubject, PlannerInputs, SizingSpec, StopRule, TargetLadder,
+    TargetLeg, TargetTrigger, TradePlan, TradePlanSpec, TradePlanner, TrailRule, TrailSpec,
+};
 
 fn ts() -> chrono::DateTime<Utc> {
     Utc.timestamp_opt(1_700_000_000, 0).unwrap()

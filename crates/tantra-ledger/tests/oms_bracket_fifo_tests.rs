@@ -9,13 +9,13 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{
-    Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, OrderType, PlannedTarget, Price,
-    Quantity, TrailRule,
+    Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, OrderType, Price, Quantity,
 };
 use tantra_ledger::oms::{BracketEvent, BracketOrder};
 use tantra_ledger::portfolio::{
     AccountState, Currency, HeldPosition, Money, PositionSide, apply_bracket_exits,
 };
+use tantra_research::{PlannedTarget, TrailRule};
 use uuid::Uuid;
 
 fn t1() -> DateTime<Utc> {

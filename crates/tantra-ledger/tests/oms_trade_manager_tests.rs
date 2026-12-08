@@ -3,12 +3,14 @@
 use chrono::{TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{
-    Bar, BreakevenTrigger, EntryRule, Exchange, InstrumentId, MaKind, Money, OrderSide, PlanError,
-    PlanSubject, PlannerInputs, Quantity, RiskBudget, SizingMethod, SizingSpec, StopRule,
-    TargetLadder, TargetLeg, TargetTrigger, TimeStop, Timeframe, TradePlan, TradePlanSpec,
-    TradePlanner, TrailRule, TrailSpec,
+    Bar, Exchange, InstrumentId, Money, OrderSide, Quantity, RiskBudget, SizingMethod, Timeframe,
 };
 use tantra_ledger::oms::{TradeAction, TradeManager, TradeManagerEvent, TradeSnapshot};
+use tantra_research::{
+    BreakevenTrigger, EntryRule, MaKind, PlanError, PlanSubject, PlannerInputs, SizingSpec,
+    StopRule, TargetLadder, TargetLeg, TargetTrigger, TimeStop, TradePlan, TradePlanSpec,
+    TradePlanner, TrailRule, TrailSpec,
+};
 
 fn dec(s: &str) -> Decimal {
     s.parse().unwrap()

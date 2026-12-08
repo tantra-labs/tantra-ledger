@@ -47,7 +47,8 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tantra_core::{FillReport, OrderRequest, OrderSide, PlannedTarget, Price, Quantity, TrailRule};
+use tantra_core::{FillReport, OrderRequest, OrderSide, Price, Quantity};
+use tantra_research::{PlannedTarget, TrailRule};
 use uuid::Uuid;
 
 use super::OrderError;

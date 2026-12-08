@@ -17,6 +17,7 @@ repository = "https://github.com/tantra-labs/tantra-ledger"
 # calling `Utc::now()` inside the domain.
 [workspace.dependencies]
 tantra-core = { path = "../tantra-core" }
+tantra-research = { path = "../tantra-core/crates/tantra-research" }
 tantra-ledger = { path = "crates/tantra-ledger" }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }

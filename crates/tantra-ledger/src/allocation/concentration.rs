@@ -24,9 +24,11 @@ use rust_decimal::MathematicalOps;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-use tantra_core::{
-    AccumulationFlag, AccumulationKind, Currency, InstrumentWeight, MarginalCorrelation, OrderSide,
-    PortfolioImpactDelta, PortfolioImpactDeltaParts, Sector, SectorWeight,
+use tantra_core::{Currency, OrderSide, Sector};
+
+use tantra_research::{
+    AccumulationFlag, AccumulationKind, InstrumentWeight, MarginalCorrelation,
+    PortfolioImpactDelta, PortfolioImpactDeltaParts, SectorWeight,
 };
 
 use super::{AllocationError, InstrumentId, Money, Price, Quantity};

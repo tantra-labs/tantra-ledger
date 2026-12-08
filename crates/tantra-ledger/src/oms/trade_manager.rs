@@ -21,9 +21,10 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use tantra_core::{
-    Bar, BreakevenTrigger, InstrumentId, MaKind, OrderSide, PlanError, PlannedTarget, Price,
-    Quantity, TimeStop, Timeframe, TradePlan, TrailRule, TrailSpec,
+use tantra_core::{Bar, InstrumentId, OrderSide, Price, Quantity, Timeframe};
+
+use tantra_research::{
+    BreakevenTrigger, MaKind, PlanError, PlannedTarget, TimeStop, TradePlan, TrailRule, TrailSpec,
 };
 
 /// One action the trade manager wants executed against the position.
