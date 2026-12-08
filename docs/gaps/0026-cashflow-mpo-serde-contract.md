@@ -35,3 +35,29 @@ The optimizer landed in plan 0007 (`fe0d650`) as a pure in-process API for
 3. Golden JSON round-trip tests in `crates/tantra-ledger-allocation/tests/`.
 4. Then bind it in `tantra-ffi` `research.rs` as `multi_period_cashflow_optimize(request_json)`
    using the same JSON-in / JSON-out contract as the other research bindings.
+
+## Progress
+
+Items 1-3 done (in `crates/tantra-ledger/src/allocation/cashflow_mpo.rs`; crate was consolidated, so the
+paths above refer to the old crate name):
+
+- `Serialize`/`Deserialize` on `HeldBook`, `CashFlowMpoStep`, `CashFlowMpoConfig` (inputs, `deny_unknown_fields`),
+  `CashFlowMpoPlan`, `CashFlowMpoPeriod`, `PlannedBuy`; `deny_unknown_fields` added to `AllocationObjective`
+  and `Constraint`. Decimals are strings. `InstrumentId` serializes as an object and cannot be a JSON map key,
+  so every `InstrumentId`-keyed map (and `Covariance`) is a sorted array of `{ instrument, value }` entries;
+  duplicate entries are rejected. `Covariance` stays a type alias.
+- `validate_covariance(&Covariance, &[InstrumentId])` (square, universe-aligned, symmetric; typed
+  `AllocationError::InvalidArgument`). It is not called automatically by the optimizer (behaviour unchanged);
+  boundary callers should call it per step.
+- `CalendarSpec { weekends: Vec<Weekday>, holidays: Vec<NaiveDate> }` plus `SpecCalendar` (IST offset, no
+  sessions) and `multi_period_cashflow_optimize_spec(...)`, which delegates to the original function.
+- Golden tests: `tests/allocation_cashflow_mpo_serde_tests.rs`, goldens
+  `tests/golden/allocation_cashflow_mpo_{request,plan}_v1.json` (regenerate with `TANTRA_UPDATE_GOLDEN=1`).
+
+Not done / caveats:
+
+- `JsonSchema` was not derived: `schemars` is available, but `BlackLittermanViews` has a hand-written wire
+  shape and the entry-array maps would need `schema_with` shims. File as a follow-up if the FFI/MCP layer needs schemas.
+- Serde ignores extra fields on unit variants of internally tagged enums (e.g. `{"type":"risk_parity","x":1}`).
+
+Remaining: item 4 (`tantra-ffi` `research.rs` binding `multi_period_cashflow_optimize(request_json)`).

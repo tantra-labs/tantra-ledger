@@ -27,11 +27,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, Offset, Weekday};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use tantra_core::{
     CashFlowKind, CashFlowSchedule, FeeEstimateRequest, FeeProduct, FeeSchedulePort,
-    InstrumentKind, OrderSide, TradingCalendar,
+    InstrumentKind, OrderSide, SessionWindow, TradingCalendar,
 };
 
 use super::{
@@ -42,10 +43,140 @@ use super::{
 /// Maximum budget-shrinking iterations before greedy lot removal.
 const MAX_FIT_ITERATIONS: usize = 16;
 
+/// Serde adapters for maps keyed by [`InstrumentId`].
+///
+/// An `InstrumentId` serializes as a JSON object, which cannot be a JSON map
+/// key, so every `InstrumentId`-keyed map crosses the boundary as a sorted
+/// array of `{ instrument, value }` entries (same idea as `TargetWeights`).
+mod instrument_map {
+    use std::collections::BTreeMap;
+
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Covariance, InstrumentId};
+    use rust_decimal::Decimal;
+
+    #[derive(Serialize)]
+    struct EntryRef<'a, V> {
+        instrument: &'a InstrumentId,
+        value: &'a V,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry<V> {
+        instrument: InstrumentId,
+        value: V,
+    }
+
+    pub fn serialize<V: Serialize, S: Serializer>(
+        map: &BTreeMap<InstrumentId, V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            map.iter()
+                .map(|(instrument, value)| EntryRef { instrument, value }),
+        )
+    }
+
+    pub fn deserialize<'de, V: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<InstrumentId, V>, D::Error> {
+        let entries = Vec::<Entry<V>>::deserialize(deserializer)?;
+        let mut out = BTreeMap::new();
+        for e in entries {
+            let key = e.instrument.to_string();
+            if out.insert(e.instrument, e.value).is_some() {
+                return Err(D::Error::custom(format!("duplicate instrument {key}")));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Nested [`Covariance`] adapter (rows are entry arrays too).
+    pub mod covariance {
+        use super::*;
+
+        #[derive(Serialize)]
+        struct RowRef<'a> {
+            instrument: &'a InstrumentId,
+            #[serde(with = "super")]
+            value: &'a BTreeMap<InstrumentId, Decimal>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Row {
+            instrument: InstrumentId,
+            #[serde(with = "super")]
+            value: BTreeMap<InstrumentId, Decimal>,
+        }
+
+        pub fn serialize<S: Serializer>(
+            cov: &Covariance,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(
+                cov.iter()
+                    .map(|(instrument, value)| RowRef { instrument, value }),
+            )
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Covariance, D::Error> {
+            let rows = Vec::<Row>::deserialize(deserializer)?;
+            let mut out = Covariance::new();
+            for r in rows {
+                let key = r.instrument.to_string();
+                if out.insert(r.instrument, r.value).is_some() {
+                    return Err(D::Error::custom(format!("duplicate covariance row {key}")));
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Validate a covariance matrix against the solve universe: square (every
+/// universe instrument has a row with exactly the universe as columns),
+/// universe-aligned (no extra rows or columns) and symmetric.
+pub fn validate_covariance(
+    covariance: &Covariance,
+    universe: &[InstrumentId],
+) -> Result<(), AllocationError> {
+    let expected: std::collections::BTreeSet<&InstrumentId> = universe.iter().collect();
+    if covariance.len() != expected.len() || !covariance.keys().all(|k| expected.contains(k)) {
+        return Err(invalid(
+            "covariance rows are not aligned with the universe (not square)",
+        ));
+    }
+    for (row_id, row) in covariance {
+        if row.len() != expected.len() || !row.keys().all(|k| expected.contains(k)) {
+            return Err(invalid(format!(
+                "covariance row {row_id} is not aligned with the universe (not square)"
+            )));
+        }
+    }
+    for (i, row) in covariance {
+        for (j, v) in row {
+            if covariance[j][i] != *v {
+                return Err(invalid(format!(
+                    "covariance is not symmetric at ({i}, {j})"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Held book in whole units plus free cash (single currency).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeldBook {
     /// Held quantities per instrument.
+    #[serde(with = "instrument_map")]
     pub holdings: BTreeMap<InstrumentId, Quantity>,
     /// Free cash.
     pub cash: Money,
@@ -53,35 +184,43 @@ pub struct HeldBook {
 
 /// Forecast inputs for one scheduled contribution (index-aligned with the
 /// expanded schedule events).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CashFlowMpoStep {
     /// Prices at this contribution date.
+    #[serde(with = "instrument_map")]
     pub prices: BTreeMap<InstrumentId, Price>,
     /// Expected returns for the solve.
+    #[serde(with = "instrument_map")]
     pub expected_returns: BTreeMap<InstrumentId, Decimal>,
-    /// Covariance for the solve.
+    /// Covariance for the solve (validate with [`validate_covariance`]).
+    #[serde(with = "instrument_map::covariance")]
     pub covariance: Covariance,
 }
 
 /// Configuration of the cash-flow allocator.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CashFlowMpoConfig {
     /// Objective solved at every contribution.
     pub objective: AllocationObjective,
     /// Weight / group constraints.
+    #[serde(default)]
     pub constraints: Vec<Constraint>,
     /// Ordered solve universe; must contain every held instrument.
     pub universe: Vec<InstrumentId>,
     /// Lot sizes (default 1).
+    #[serde(default, with = "instrument_map")]
     pub lot_sizes: BTreeMap<InstrumentId, Quantity>,
     /// Instrument kinds for fee estimation (default `Equity`).
+    #[serde(default, with = "instrument_map")]
     pub instrument_kinds: BTreeMap<InstrumentId, InstrumentKind>,
     /// Fee product (e.g. `Delivery` for a SIP).
     pub product: FeeProduct,
 }
 
 /// One planned purchase line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedBuy {
     /// Instrument bought.
     pub instrument: InstrumentId,
@@ -96,7 +235,7 @@ pub struct PlannedBuy {
 }
 
 /// One processed contribution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CashFlowMpoPeriod {
     /// Installment index (0 = initial capital).
     pub installment: u16,
@@ -109,6 +248,7 @@ pub struct CashFlowMpoPeriod {
     /// Carried cash plus contribution.
     pub cash_available: Money,
     /// Optimizer target over the universe.
+    #[serde(with = "instrument_map")]
     pub target_weights: BTreeMap<InstrumentId, Decimal>,
     /// Non-zero buy lines sorted by instrument.
     pub buys: Vec<PlannedBuy>,
@@ -117,13 +257,14 @@ pub struct CashFlowMpoPeriod {
     /// `cash_available - sum(notional) - fees` (>= 0).
     pub cash_carried_forward: Money,
     /// Holdings after this period's buys.
+    #[serde(with = "instrument_map")]
     pub holdings_after: BTreeMap<InstrumentId, Quantity>,
     /// Holdings at this step's prices plus carried cash.
     pub book_value_after: Money,
 }
 
 /// Full plan across the schedule.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CashFlowMpoPlan {
     /// Id of the fee schedule used.
     pub fee_schedule_id: String,
@@ -138,9 +279,65 @@ pub struct CashFlowMpoPlan {
     /// Cash left at the end.
     pub final_cash: Money,
     /// Holdings at the end.
+    #[serde(with = "instrument_map")]
     pub final_holdings: BTreeMap<InstrumentId, Quantity>,
     /// Dated contributions, ready for `tantra-ledger-performance::xirr`.
     pub contributions: Vec<(NaiveDate, Money)>,
+}
+
+/// Data form of a trading calendar for serialized callers: a set of closed
+/// weekdays plus an explicit holiday list (IST venue offset, no sessions).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarSpec {
+    /// Weekdays on which the market is closed (e.g. `["Sat", "Sun"]`).
+    #[serde(default)]
+    pub weekends: Vec<Weekday>,
+    /// Explicit holiday dates.
+    #[serde(default)]
+    pub holidays: Vec<NaiveDate>,
+}
+
+impl CalendarSpec {
+    /// Saturday/Sunday closed, no holidays.
+    pub fn sat_sun() -> Self {
+        Self {
+            weekends: vec![Weekday::Sat, Weekday::Sun],
+            holidays: Vec::new(),
+        }
+    }
+
+    /// A [`TradingCalendar`] view of this spec.
+    pub fn calendar(&self) -> SpecCalendar<'_> {
+        SpecCalendar { spec: self }
+    }
+}
+
+/// [`TradingCalendar`] backed by a [`CalendarSpec`].
+#[derive(Debug, Clone, Copy)]
+pub struct SpecCalendar<'a> {
+    spec: &'a CalendarSpec,
+}
+
+impl TradingCalendar for SpecCalendar<'_> {
+    fn is_trading_day(&self, date: NaiveDate) -> bool {
+        !self.spec.weekends.contains(&date.weekday()) && !self.is_holiday(date)
+    }
+    fn is_holiday(&self, date: NaiveDate) -> bool {
+        self.spec.holidays.contains(&date)
+    }
+    fn session_for_date(&self, _date: NaiveDate) -> Option<SessionWindow> {
+        None
+    }
+    fn holidays(&self) -> Vec<NaiveDate> {
+        let mut h = self.spec.holidays.clone();
+        h.sort();
+        h.dedup();
+        h
+    }
+    fn timezone_offset(&self) -> FixedOffset {
+        FixedOffset::east_opt(19_800).unwrap_or(chrono::Utc.fix())
+    }
 }
 
 fn invalid(msg: impl Into<String>) -> AllocationError {
@@ -511,6 +708,26 @@ pub fn multi_period_cashflow_optimize(
         final_holdings: to_quantities(&holdings)?,
         contributions,
     })
+}
+
+/// Calendar-free entry point: identical to [`multi_period_cashflow_optimize`]
+/// with the calendar supplied as serializable data.
+pub fn multi_period_cashflow_optimize_spec(
+    schedule: &CashFlowSchedule,
+    calendar: &CalendarSpec,
+    initial: &HeldBook,
+    step_forecasts: &[CashFlowMpoStep],
+    fee_port: &dyn FeeSchedulePort,
+    config: &CashFlowMpoConfig,
+) -> Result<CashFlowMpoPlan, AllocationError> {
+    multi_period_cashflow_optimize(
+        schedule,
+        &calendar.calendar(),
+        initial,
+        step_forecasts,
+        fee_port,
+        config,
+    )
 }
 
 fn to_quantities(

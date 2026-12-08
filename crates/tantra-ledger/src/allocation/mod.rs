@@ -80,8 +80,9 @@ pub mod lot_rebalance;
 pub mod mpo;
 
 pub use cashflow_mpo::{
-    CashFlowMpoConfig, CashFlowMpoPeriod, CashFlowMpoPlan, CashFlowMpoStep, HeldBook, PlannedBuy,
-    multi_period_cashflow_optimize,
+    CalendarSpec, CashFlowMpoConfig, CashFlowMpoPeriod, CashFlowMpoPlan, CashFlowMpoStep, HeldBook,
+    PlannedBuy, SpecCalendar, multi_period_cashflow_optimize, multi_period_cashflow_optimize_spec,
+    validate_covariance,
 };
 pub use concentration::{
     BookValuation, ConcentrationImpact, ConcentrationLimits, ConcentrationSnapshot, Covariance,
@@ -112,7 +113,7 @@ const EPS: Decimal = Decimal::from_parts(1, 0, 0, false, 9); // 0.000000001
 /// (Phases 2–3). Additional variants are additive future work rather than a
 /// redesign of the enum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AllocationObjective {
     /// Markowitz tangency portfolio maximizing `(μᵀw − r_f) / √(wᵀΣw)`.
     MeanVariance {
@@ -216,7 +217,7 @@ impl<'de> serde::Deserialize<'de> for BlackLittermanViews {
 
 /// A constraint on the optimization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Constraint {
     /// Box bound on a single instrument's target weight: `min ≤ w ≤ max`.
     WeightBounds {

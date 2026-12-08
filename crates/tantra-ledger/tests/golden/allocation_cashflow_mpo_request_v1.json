@@ -1,0 +1,478 @@
+{
+  "calendar": {
+    "weekends": [
+      "Sat",
+      "Sun"
+    ],
+    "holidays": []
+  },
+  "initial": {
+    "holdings": [
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "AAA"
+        },
+        "value": "10"
+      }
+    ],
+    "cash": {
+      "amount": "0",
+      "currency": "Inr"
+    }
+  },
+  "steps": [
+    {
+      "prices": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "100"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "200"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "50"
+        }
+      ],
+      "expected_returns": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "0.08"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "0.08"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "0.08"
+        }
+      ],
+      "covariance": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0.04"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0.04"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0.04"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "prices": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "100"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "200"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "50"
+        }
+      ],
+      "expected_returns": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "0.08"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "0.08"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "0.08"
+        }
+      ],
+      "covariance": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0.04"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0.04"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0.04"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "prices": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "100"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "200"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "50"
+        }
+      ],
+      "expected_returns": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "0.08"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "0.08"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "0.08"
+        }
+      ],
+      "covariance": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0.04"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0.04"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": [
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "AAA"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "BBB"
+              },
+              "value": "0"
+            },
+            {
+              "instrument": {
+                "exchange": "NSE",
+                "symbol": "CCC"
+              },
+              "value": "0.04"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "config": {
+    "objective": {
+      "type": "risk_parity"
+    },
+    "constraints": [
+      {
+        "type": "weight_bounds",
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "AAA"
+        },
+        "min": "0",
+        "max": "0.6"
+      }
+    ],
+    "universe": [
+      {
+        "exchange": "NSE",
+        "symbol": "AAA"
+      },
+      {
+        "exchange": "NSE",
+        "symbol": "BBB"
+      },
+      {
+        "exchange": "NSE",
+        "symbol": "CCC"
+      }
+    ],
+    "lot_sizes": [
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "CCC"
+        },
+        "value": "5"
+      }
+    ],
+    "instrument_kinds": [],
+    "product": "delivery"
+  }
+}

@@ -1,0 +1,430 @@
+{
+  "fee_schedule_id": "flat-20",
+  "periods": [
+    {
+      "installment": 0,
+      "kind": "initial",
+      "date_ist": "2026-01-01",
+      "contribution": {
+        "amount": "50000",
+        "currency": "Inr"
+      },
+      "cash_available": {
+        "amount": "50000",
+        "currency": "Inr"
+      },
+      "target_weights": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "0.3333333333333333333333333333"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "0.3333333333333333333333333333"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "0.3333333333333333333333333333"
+        }
+      ],
+      "buys": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "quantity": "159",
+          "price": "100",
+          "notional": {
+            "amount": "15900",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "quantity": "85",
+          "price": "200",
+          "notional": {
+            "amount": "17000",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "quantity": "340",
+          "price": "50",
+          "notional": {
+            "amount": "17000",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        }
+      ],
+      "fees": {
+        "amount": "60",
+        "currency": "Inr"
+      },
+      "cash_carried_forward": {
+        "amount": "40",
+        "currency": "Inr"
+      },
+      "holdings_after": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "169"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "85"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "340"
+        }
+      ],
+      "book_value_after": {
+        "amount": "50940",
+        "currency": "Inr"
+      }
+    },
+    {
+      "installment": 1,
+      "kind": "periodic",
+      "date_ist": "2026-01-05",
+      "contribution": {
+        "amount": "10000",
+        "currency": "Inr"
+      },
+      "cash_available": {
+        "amount": "10040",
+        "currency": "Inr"
+      },
+      "target_weights": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "0.3333333333333333333333333333"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "0.3333333333333333333333333333"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "0.3333333333333333333333333333"
+        }
+      ],
+      "buys": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "quantity": "35",
+          "price": "100",
+          "notional": {
+            "amount": "3500",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "quantity": "16",
+          "price": "200",
+          "notional": {
+            "amount": "3200",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "quantity": "65",
+          "price": "50",
+          "notional": {
+            "amount": "3250",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        }
+      ],
+      "fees": {
+        "amount": "60",
+        "currency": "Inr"
+      },
+      "cash_carried_forward": {
+        "amount": "30",
+        "currency": "Inr"
+      },
+      "holdings_after": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "204"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "101"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "405"
+        }
+      ],
+      "book_value_after": {
+        "amount": "60880",
+        "currency": "Inr"
+      }
+    },
+    {
+      "installment": 2,
+      "kind": "periodic",
+      "date_ist": "2026-02-05",
+      "contribution": {
+        "amount": "10000",
+        "currency": "Inr"
+      },
+      "cash_available": {
+        "amount": "10030",
+        "currency": "Inr"
+      },
+      "target_weights": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "0.3333333333333333333333333333"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "0.3333333333333333333333333333"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "0.3333333333333333333333333333"
+        }
+      ],
+      "buys": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "quantity": "33",
+          "price": "100",
+          "notional": {
+            "amount": "3300",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "quantity": "17",
+          "price": "200",
+          "notional": {
+            "amount": "3400",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "quantity": "65",
+          "price": "50",
+          "notional": {
+            "amount": "3250",
+            "currency": "Inr"
+          },
+          "fees": {
+            "amount": "20",
+            "currency": "Inr"
+          }
+        }
+      ],
+      "fees": {
+        "amount": "60",
+        "currency": "Inr"
+      },
+      "cash_carried_forward": {
+        "amount": "20",
+        "currency": "Inr"
+      },
+      "holdings_after": [
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "AAA"
+          },
+          "value": "237"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "BBB"
+          },
+          "value": "118"
+        },
+        {
+          "instrument": {
+            "exchange": "NSE",
+            "symbol": "CCC"
+          },
+          "value": "470"
+        }
+      ],
+      "book_value_after": {
+        "amount": "70820",
+        "currency": "Inr"
+      }
+    }
+  ],
+  "total_contributed": {
+    "amount": "70000",
+    "currency": "Inr"
+  },
+  "total_invested": {
+    "amount": "69800",
+    "currency": "Inr"
+  },
+  "total_fees": {
+    "amount": "180",
+    "currency": "Inr"
+  },
+  "final_cash": {
+    "amount": "20",
+    "currency": "Inr"
+  },
+  "final_holdings": [
+    {
+      "instrument": {
+        "exchange": "NSE",
+        "symbol": "AAA"
+      },
+      "value": "237"
+    },
+    {
+      "instrument": {
+        "exchange": "NSE",
+        "symbol": "BBB"
+      },
+      "value": "118"
+    },
+    {
+      "instrument": {
+        "exchange": "NSE",
+        "symbol": "CCC"
+      },
+      "value": "470"
+    }
+  ],
+  "contributions": [
+    [
+      "2026-01-01",
+      {
+        "amount": "50000",
+        "currency": "Inr"
+      }
+    ],
+    [
+      "2026-01-05",
+      {
+        "amount": "10000",
+        "currency": "Inr"
+      }
+    ],
+    [
+      "2026-02-05",
+      {
+        "amount": "10000",
+        "currency": "Inr"
+      }
+    ]
+  ]
+}
