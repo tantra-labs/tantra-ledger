@@ -4,7 +4,7 @@ use chrono::{NaiveDate, TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use std::str::FromStr;
-use tantra_core::{AccountId, Money, Exchange, InstrumentId, PositionSide, Price, Quantity};
+use tantra_core::{AccountId, Exchange, InstrumentId, Money, PositionSide, Price, Quantity};
 use tantra_ledger::portfolio::{
     ActionId, CorporateAction, CorporateActionRounding, TaxLot, adjust_lot_for_demerger,
     adjust_lot_for_demerger_with_policy,
@@ -110,7 +110,10 @@ fn floor_whole_entitlement_has_no_cash() {
         CorporateActionRounding::FloorWholeShares,
     );
     assert!(out.cash_in_lieu.is_none());
-    assert_eq!(out.lot.unwrap().remaining_quantity.value(), Decimal::from(3));
+    assert_eq!(
+        out.lot.unwrap().remaining_quantity.value(),
+        Decimal::from(3)
+    );
 }
 
 #[test]
@@ -139,14 +142,14 @@ proptest! {
         let floor = adjust_lot_for_demerger_with_policy(
             &l, child(), num, den, pct, &aid(), CorporateActionRounding::FloorWholeShares);
         let exact_lot = exact.lot.unwrap();
-        let (fq, fb, kept_q, kept_basis) = match (&floor.lot, &floor.cash_in_lieu) {
-            (l2, c) => (
-                c.as_ref().map(|c| c.fractional_quantity.value()).unwrap_or_default(),
-                c.as_ref().map(|c| c.basis.amount()).unwrap_or_default(),
-                l2.as_ref().map(|x| x.remaining_quantity.value()).unwrap_or_default(),
-                l2.as_ref().map(|x| x.remaining_quantity.value() * x.entry_price.value()).unwrap_or_default(),
-            ),
-        };
+        let (l2, c) = (&floor.lot, &floor.cash_in_lieu);
+        let fq = c.as_ref().map(|c| c.fractional_quantity.value()).unwrap_or_default();
+        let fb = c.as_ref().map(|c| c.basis.amount()).unwrap_or_default();
+        let kept_q = l2.as_ref().map(|x| x.remaining_quantity.value()).unwrap_or_default();
+        let kept_basis = l2
+            .as_ref()
+            .map(|x| x.remaining_quantity.value() * x.entry_price.value())
+            .unwrap_or_default();
         // Entitlement conserved, retained shares whole, fraction < 1.
         let qeps = Decimal::from_str("0.000000000000000001").unwrap();
         prop_assert!((kept_q + fq - exact_lot.remaining_quantity.value()).abs() < qeps);

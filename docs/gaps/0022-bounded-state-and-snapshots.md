@@ -1,6 +1,6 @@
 # 0022 — Unbounded per-process maps; no eviction or end-of-day rollover
 
-**Status**: open
+**Status**: open (ledger side done; awaits runtime rollover/adoption)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0006](../plans/0006-design-review-2026-11.md)
 
@@ -34,5 +34,9 @@ A long-running algo grows without bound (`.agents/rules/scalability-and-concurre
   - `snapshot()` reads incrementally maintained counters (`recompute_snapshot()` is the O(n) verification hook).
   - `OrderStateMachine::archive_terminal(before)` evicts terminal orders with `updated_at < before`, with a bounded FIFO idempotency window (`with_idempotency_window`, default 100_000). Rollover contract is documented on the method. The window is NOT persisted (no snapshot version bump): after `restore` it is empty.
   - `AccountState::compact_exhausted_lots()` implemented.
-- Remaining: item 4 (cap/evict `performance::store` maps); also journal `transactions` growth noted in "What's stubbed" is untouched.
+- Done: item 4 (additive; defaults unchanged = unbounded).
+  - `performance::store::JournalStore::with_limits(StoreLimits { max_accounts, max_annotations, max_notes, max_closed_trades })`; new keys into a full collection fail closed with `StoreError::CapacityExceeded { collection, limit }` (replacing an existing key is allowed). `try_set_closed_trade` is the fallible setter; the legacy infallible `set_closed_trade` rejects at the cap and counts in `rejected_closed_trades()`. Rollover hooks: `archive_closed_trades_before(NaiveDate) -> Vec<ClosedTrade>`, `archive_notes_before(NaiveDate) -> Vec<JournalNote>`; annotations are removed via `remove_annotation`.
+  - `journal::DoubleEntryLedger::with_max_transactions(n)`: `post` fails closed with `LedgerError::CapacityExceeded { limit }` (atomic, duplicate-id check first). No in-place eviction: balances are a projection of the transaction log, so evicting would break `to_snapshot`/`restore`; rollover = `to_snapshot()`, persist, start a new ledger.
+  - Tests: `tests/performance_store_bounded_tests.rs`, `tests/journal_bounded_tests.rs` (cap-never-exceeded proptests).
+- Remaining (runtime): choose limits and construct bounded stores/ledgers; call the `archive_*` hooks and ledger rollover at day end and persist the output.
 - Remaining for gap 0019 / `tantra-runtime`: the runtime must call `archive_terminal` at day rollover and persist the returned entries to the event log/archive store, and may re-seed the window if needed.

@@ -62,6 +62,9 @@ pub enum LedgerError {
     InsufficientBalance,
     #[error("Unknown account: {0}")]
     UnknownAccount(String),
+    /// The configured transaction cap was reached (fail closed, gap 0022).
+    #[error("Transaction log capacity exceeded (limit {limit})")]
+    CapacityExceeded { limit: usize },
 }
 
 /// Side of the ledger on which an account kind normally carries its balance.
@@ -422,12 +425,30 @@ pub struct DoubleEntryLedger {
     credit_balances: BTreeMap<AccountCode, Decimal>,
     transactions: Vec<Transaction>,
     posted_ids: BTreeSet<String>,
+    /// Optional cap on retained transactions; `None` = unbounded (default).
+    max_transactions: Option<usize>,
 }
 
 impl DoubleEntryLedger {
-    /// Create a new empty double-entry ledger.
+    /// Create a new empty double-entry ledger (unbounded transaction log).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create an empty ledger that rejects the post that would exceed
+    /// `max_transactions` with [`LedgerError::CapacityExceeded`] (fail
+    /// closed: nothing is dropped or evicted). The caller owns rollover:
+    /// snapshot via [`Self::to_snapshot`], persist, and start a new ledger.
+    pub fn with_max_transactions(max_transactions: usize) -> Self {
+        Self {
+            max_transactions: Some(max_transactions),
+            ..Self::default()
+        }
+    }
+
+    /// Configured transaction cap, if any.
+    pub fn max_transactions(&self) -> Option<usize> {
+        self.max_transactions
     }
 
     /// Replay a transaction log through [`Self::post`].
@@ -507,6 +528,11 @@ impl DoubleEntryLedger {
         transaction.validate()?;
         if self.posted_ids.contains(&transaction.id) {
             return Err(LedgerError::DuplicateEntry(transaction.id));
+        }
+        if let Some(limit) = self.max_transactions
+            && self.transactions.len() >= limit
+        {
+            return Err(LedgerError::CapacityExceeded { limit });
         }
 
         for (account, amount) in &transaction.debits {

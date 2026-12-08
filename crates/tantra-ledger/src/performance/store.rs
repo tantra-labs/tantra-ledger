@@ -20,6 +20,48 @@ pub enum StoreError {
     AccountAlreadyExists(JournalAccountId),
     #[error("trade annotation not found: {0}")]
     AnnotationNotFound(String),
+    /// A configured [`StoreLimits`] cap was reached (fail closed, gap 0022).
+    #[error("journal store capacity exceeded for {collection} (limit {limit})")]
+    CapacityExceeded {
+        collection: &'static str,
+        limit: usize,
+    },
+}
+
+/// Optional per-collection caps. `None` (the default) means unbounded, which
+/// preserves the legacy behaviour; set limits for long-running processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StoreLimits {
+    pub max_accounts: Option<usize>,
+    pub max_annotations: Option<usize>,
+    pub max_notes: Option<usize>,
+    pub max_closed_trades: Option<usize>,
+}
+
+impl StoreLimits {
+    /// No caps (same as `Default`).
+    pub const fn unbounded() -> Self {
+        Self {
+            max_accounts: None,
+            max_annotations: None,
+            max_notes: None,
+            max_closed_trades: None,
+        }
+    }
+}
+
+fn check_cap(
+    cap: Option<usize>,
+    len: usize,
+    is_new: bool,
+    collection: &'static str,
+) -> Result<(), StoreError> {
+    match cap {
+        Some(limit) if is_new && len >= limit => {
+            Err(StoreError::CapacityExceeded { collection, limit })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The journal store: the in-memory collection of journal accounts, their
@@ -35,12 +77,36 @@ pub struct JournalStore {
     notes: HashMap<(JournalAccountId, NaiveDate), String>,
     /// Closed trades keyed by trade/lot id.
     closed_trades: HashMap<String, ClosedTrade>,
+    limits: StoreLimits,
+    rejected_closed_trades: usize,
 }
 
 impl JournalStore {
     /// Create an empty journal store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create an empty store enforcing `limits`. Inserting a new key into a
+    /// full collection fails with [`StoreError::CapacityExceeded`]; replacing
+    /// an existing key is always allowed. Nothing is evicted implicitly; use
+    /// the `archive_*` methods to roll terminal data out.
+    pub fn with_limits(limits: StoreLimits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
+    /// Configured limits.
+    pub fn limits(&self) -> StoreLimits {
+        self.limits
+    }
+
+    /// Count of closed trades rejected by the infallible
+    /// [`Self::set_closed_trade`] because the cap was reached.
+    pub fn rejected_closed_trades(&self) -> usize {
+        self.rejected_closed_trades
     }
 
     /// Returns the number of journal accounts.
@@ -86,6 +152,12 @@ impl JournalStore {
         if self.accounts.contains_key(&id) {
             return Err(StoreError::AccountAlreadyExists(id));
         }
+        check_cap(
+            self.limits.max_accounts,
+            self.accounts.len(),
+            true,
+            "accounts",
+        )?;
         let account = JournalAccount::new(id.clone(), display_name, provenance, currency);
         self.accounts.insert(id.clone(), account.clone());
         Ok(account)
@@ -114,6 +186,12 @@ impl JournalStore {
         annotation: TradeAnnotation,
     ) -> Result<(), StoreError> {
         let trade_id = trade_id.into();
+        check_cap(
+            self.limits.max_annotations,
+            self.annotations.len(),
+            !self.annotations.contains_key(&trade_id),
+            "annotations",
+        )?;
         // Annotation attaches to a closed trade; the trade is expected to be
         // known to the store's account set via the metrics input. We do not
         // require a separate trade registry here — annotations are keyed by
@@ -132,9 +210,61 @@ impl JournalStore {
         self.annotations.remove(trade_id)
     }
 
-    /// Record (or replace) a closed trade in the store.
-    pub fn set_closed_trade(&mut self, trade: ClosedTrade) {
+    /// Record (or replace) a closed trade, failing closed at the cap.
+    pub fn try_set_closed_trade(&mut self, trade: ClosedTrade) -> Result<(), StoreError> {
+        check_cap(
+            self.limits.max_closed_trades,
+            self.closed_trades.len(),
+            !self.closed_trades.contains_key(&trade.trade_id),
+            "closed_trades",
+        )?;
         self.closed_trades.insert(trade.trade_id.clone(), trade);
+        Ok(())
+    }
+
+    /// Record (or replace) a closed trade. Infallible legacy form: at a
+    /// configured cap the trade is rejected and counted in
+    /// [`Self::rejected_closed_trades`]; prefer [`Self::try_set_closed_trade`].
+    pub fn set_closed_trade(&mut self, trade: ClosedTrade) {
+        if self.try_set_closed_trade(trade).is_err() {
+            self.rejected_closed_trades += 1;
+        }
+    }
+
+    /// Remove and return closed trades with `exit_date < before` (sorted by
+    /// exit date, id) for the persistence layer.
+    pub fn archive_closed_trades_before(&mut self, before: NaiveDate) -> Vec<ClosedTrade> {
+        let ids: Vec<String> = self
+            .closed_trades
+            .values()
+            .filter(|t| t.exit_date < before)
+            .map(|t| t.trade_id.clone())
+            .collect();
+        let mut out: Vec<ClosedTrade> = ids
+            .iter()
+            .filter_map(|id| self.closed_trades.remove(id))
+            .collect();
+        out.sort_by(|a, b| (a.exit_date, &a.trade_id).cmp(&(b.exit_date, &b.trade_id)));
+        out
+    }
+
+    /// Remove and return notes with `day < before` (sorted by day, account).
+    pub fn archive_notes_before(&mut self, before: NaiveDate) -> Vec<JournalNote> {
+        let keys: Vec<(JournalAccountId, NaiveDate)> = self
+            .notes
+            .keys()
+            .filter(|(_, d)| *d < before)
+            .cloned()
+            .collect();
+        let mut out: Vec<JournalNote> = keys
+            .into_iter()
+            .filter_map(|k| {
+                let text = self.notes.remove(&k)?;
+                Some(JournalNote::new(k.0, k.1, text))
+            })
+            .collect();
+        out.sort_by(|a, b| (a.day, a.account_id.as_str()).cmp(&(b.day, b.account_id.as_str())));
+        out
     }
 
     /// Get a closed trade by trade/lot id.
@@ -183,6 +313,12 @@ impl JournalStore {
         if !self.accounts.contains_key(account_id) {
             return Err(StoreError::AccountNotFound(account_id.clone()));
         }
+        check_cap(
+            self.limits.max_notes,
+            self.notes.len(),
+            !self.notes.contains_key(&(account_id.clone(), day)),
+            "notes",
+        )?;
         self.notes.insert((account_id.clone(), day), text.into());
         Ok(())
     }
