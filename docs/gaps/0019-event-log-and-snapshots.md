@@ -38,7 +38,9 @@
 
 - **Repository versioning**: `RecordVersion`; additive `OrderRepository::{order_version, save_order_expecting}` and `AccountRepository::{account_version, save_account_expecting}` produce `ConcurrencyConflict` in the in-memory repos. Trait defaults return `DomainError::Storage` so existing external implementors (`SharedLedger`, Sqlx stores) keep compiling but cannot silently skip the check. Lots (append-only) and ledger (tx-id idempotent) are intentionally unversioned.
 
+- **Runtime consumers** (tantra-runtime `6cc9077`): `SharedLedger` and the Sqlx stores implement `*_expecting` (cache-level; durable version column tracked in runtime gap 0057). `PortfolioActor.fills_history` now keeps one position per fill (runtime gap 0036, partially closed).
+
 ## Remaining
 
-1. Persistence implementation in `tantra-runtime-persistence` and replacing `PortfolioActor.fills_history` clones (consumer work, other repo): implement the `*_expecting` methods in the Sqlx stores and `SharedLedger`.
-2. `cancel_requested` is now in `OrderBookSnapshot`; runtime restore (`oms_restore.rs`) should migrate to `OrderStateMachine::restore`.
+1. Persist events/snapshots: `tantra-runtime-persistence` still has no store for `PortfolioEvent` / `OrderBookSnapshot` / `LedgerSnapshot`, so `PortfolioActor` state is lost on restart (runtime gaps 0021, 0036).
+2. `oms_restore.rs` rebuilds the OMS from the `orders`/`fills` tables via `register_order`; moving to `OrderStateMachine::restore` needs a persisted `OrderBookSnapshot` (`cancel_requested` cannot be recovered from the tables).
