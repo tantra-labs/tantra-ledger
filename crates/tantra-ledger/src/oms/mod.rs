@@ -1222,6 +1222,7 @@ impl OrderStateMachine {
     ) -> Result<OrderAck, OrderError> {
         let ack = self.terminate(client_order_id, OrderStatus::Rejected, now)?;
         self.pending_replace.remove(client_order_id);
+        self.cancel_requested.remove(client_order_id);
         Ok(ack)
     }
 
