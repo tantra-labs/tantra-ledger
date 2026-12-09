@@ -326,8 +326,8 @@ impl TradingCalendar for SpecCalendar<'_> {
     fn is_holiday(&self, date: NaiveDate) -> bool {
         self.spec.holidays.contains(&date)
     }
-    fn session_for_date(&self, _date: NaiveDate) -> Option<SessionWindow> {
-        None
+    fn sessions_for_date(&self, _date: NaiveDate) -> Vec<SessionWindow> {
+        Vec::new()
     }
     fn holidays(&self) -> Vec<NaiveDate> {
         let mut h = self.spec.holidays.clone();
@@ -337,6 +337,9 @@ impl TradingCalendar for SpecCalendar<'_> {
     }
     fn timezone_offset(&self) -> FixedOffset {
         FixedOffset::east_opt(19_800).unwrap_or(chrono::Utc.fix())
+    }
+    fn venue_tz(&self) -> &'static str {
+        "Asia/Kolkata"
     }
 }
 

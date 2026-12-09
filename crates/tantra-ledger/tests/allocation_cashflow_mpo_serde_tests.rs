@@ -184,8 +184,8 @@ fn spec_entry_point_equals_calendar_entry_point() {
         fn timezone_offset(&self) -> chrono::FixedOffset {
             chrono::FixedOffset::east_opt(19_800).unwrap()
         }
-        fn session_for_date(&self, _d: NaiveDate) -> Option<tantra_core::SessionWindow> {
-            None
+        fn sessions_for_date(&self, _d: NaiveDate) -> Vec<tantra_core::SessionWindow> {
+            Vec::new()
         }
     }
     let req = request();

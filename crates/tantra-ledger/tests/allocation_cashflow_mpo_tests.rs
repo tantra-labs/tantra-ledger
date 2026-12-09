@@ -37,8 +37,8 @@ impl TradingCalendar for WeekdayCalendar {
     fn timezone_offset(&self) -> chrono::FixedOffset {
         chrono::FixedOffset::east_opt(19_800).unwrap()
     }
-    fn session_for_date(&self, _date: NaiveDate) -> Option<SessionWindow> {
-        None
+    fn sessions_for_date(&self, _date: NaiveDate) -> Vec<SessionWindow> {
+        Vec::new()
     }
 }
 
