@@ -26,8 +26,8 @@ of every account):
 ## `DoubleEntryLedger`
 
 An append-only ledger of `Transaction` entries keyed by `AccountCode`. Every
-transaction must balance (`sum(debits) == sum(credits)`), enforced at `post()`
-via `post_transaction` validation.
+transaction must balance (`sum(debits) == sum(credits)`), enforced by
+`Transaction::try_new` (fields are private, deserialization validates too) and re-checked at `post()`.
 
 ### Public API
 
