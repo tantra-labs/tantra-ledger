@@ -5,8 +5,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use proptest::prelude::*;
 use tantra_core::{Exchange, FillReport, InstrumentId, OrderSide, OrderStatus, Price, Quantity};
 use tantra_ledger::oms::{
-    ClientOrderId, OMS_SNAPSHOT_SCHEMA_VERSION, OrderEvent, OrderLogError, OrderLogRecord,
-    OrderStateMachine,
+    ClientOrderId, OMS_SNAPSHOT_SCHEMA_VERSION, OrderBookSnapshot, OrderEvent, OrderLogError,
+    OrderLogRecord, OrderStateMachine,
 };
 use uuid::Uuid;
 
@@ -169,15 +169,13 @@ fn restore_rejects_duplicate_ids() {
 }
 
 #[test]
-fn restore_rejects_overfilled_entry() {
-    let mut snap = OrderStateMachine::from_events(vec![registered(10)])
+fn tampered_overfilled_snapshot_fails_to_deserialize() {
+    let snap = OrderStateMachine::from_events(vec![registered(10)])
         .expect("replay")
         .to_snapshot();
-    snap.orders[0].filled_quantity = Quantity::from_u64(11);
-    assert!(matches!(
-        OrderStateMachine::restore(snap),
-        Err(OrderLogError::Invalid(_))
-    ));
+    let mut v = serde_json::to_value(&snap).expect("serialize");
+    v["orders"][0]["filled_quantity"] = serde_json::to_value(Quantity::from_u64(11)).expect("qty");
+    assert!(serde_json::from_value::<OrderBookSnapshot>(v).is_err());
 }
 
 #[test]
@@ -224,9 +222,9 @@ fn late_fill_and_duplicate_fill_survive_replay() {
     log.push(applied(OrderEvent::Fill(Box::new(fill("e1", 3))), 7));
     let m = OrderStateMachine::from_events(log).expect("replay");
     let e = m.entry(&cid()).expect("entry");
-    assert_eq!(e.state, OrderStatus::Cancelled);
-    assert_eq!(e.filled_quantity, Quantity::from_u64(6));
-    assert_eq!(e.exec_ids.len(), 3);
+    assert_eq!(e.state(), OrderStatus::Cancelled);
+    assert_eq!(e.filled_quantity(), Quantity::from_u64(6));
+    assert_eq!(e.exec_ids().len(), 3);
 }
 
 #[test]
@@ -235,9 +233,9 @@ fn golden_log_replays_to_expected_state() {
     assert_eq!(records, golden_log(), "golden file matches constructed log");
     let m = OrderStateMachine::from_events(records).expect("replay");
     let e = m.entry(&cid()).expect("entry");
-    assert_eq!(e.state, OrderStatus::Cancelled);
-    assert_eq!(e.filled_quantity, Quantity::from_u64(6));
-    assert_eq!(e.target_quantity, Quantity::from_u64(10));
+    assert_eq!(e.state(), OrderStatus::Cancelled);
+    assert_eq!(e.filled_quantity(), Quantity::from_u64(6));
+    assert_eq!(e.target_quantity(), Quantity::from_u64(10));
 }
 
 /// Rewrites `tests/golden/oms_event_log_v1.json` from the constructed log.

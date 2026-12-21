@@ -95,13 +95,14 @@ proptest! {
         let mut credits = BTreeMap::new();
         credits.insert(AccountCode::new(AccountCode::OPENING_CAPITAL), total_credit);
 
-        let tx = Transaction {
-            id: "tx_balanced".to_string(),
-            timestamp: fixed_now(),
+        let tx = Transaction::try_new(
+            "tx_balanced",
+            fixed_now(),
             debits,
             credits,
-            description: "Balanced transaction".to_string(),
-        };
+            "Balanced transaction",
+        )
+        .expect("balanced");
 
         prop_assert!(ledger.post(tx).is_ok());
         prop_assert!(ledger.verify_double_entry_balance());
@@ -113,13 +114,14 @@ proptest! {
         let mut credits2 = BTreeMap::new();
         credits2.insert(AccountCode::new(AccountCode::CASH_AT_BROKER), amount3);
 
-        let tx2 = Transaction {
-            id: "tx_balanced_2".to_string(),
-            timestamp: fixed_now(),
-            debits: debits2,
-            credits: credits2,
-            description: "Second balanced transaction".to_string(),
-        };
+        let tx2 = Transaction::try_new(
+            "tx_balanced_2",
+            fixed_now(),
+            debits2,
+            credits2,
+            "Second balanced transaction",
+        )
+        .expect("balanced");
 
         prop_assert!(ledger.post(tx2).is_ok());
         prop_assert!(ledger.verify_double_entry_balance());
@@ -131,7 +133,7 @@ proptest! {
         debit_amt in 100u64..500_000u64,
         diff in 1u64..10_000u64,
     ) {
-        let mut ledger = DoubleEntryLedger::new();
+        let ledger = DoubleEntryLedger::new();
         let debit_dec = Decimal::from(debit_amt);
         let credit_dec = Decimal::from(debit_amt + diff);
 
@@ -141,16 +143,16 @@ proptest! {
         let mut credits = BTreeMap::new();
         credits.insert(AccountCode::new(AccountCode::OPENING_CAPITAL), credit_dec);
 
-        let tx = Transaction {
-            id: "tx_unbalanced".to_string(),
-            timestamp: fixed_now(),
+        let result = Transaction::try_new(
+            "tx_unbalanced",
+            fixed_now(),
             debits,
             credits,
-            description: "Unbalanced test transaction".to_string(),
-        };
-
-        let result = ledger.post(tx);
+            "Unbalanced test transaction",
+        );
         prop_assert!(matches!(result, Err(LedgerError::InvalidAmount)));
+        prop_assert!(ledger.transactions().is_empty());
+        prop_assert!(ledger.verify_double_entry_balance());
     }
 
     #[test]
@@ -340,13 +342,8 @@ fn tx(id: &str, debits: &[(&str, i64)], credits: &[(&str, i64)]) -> Transaction 
             .map(|(code, amt)| (AccountCode::new(*code), Decimal::from(*amt)))
             .collect()
     };
-    Transaction {
-        id: id.to_string(),
-        timestamp: fixed_now(),
-        debits: leg(debits),
-        credits: leg(credits),
-        description: "test".to_string(),
-    }
+    Transaction::try_new(id, fixed_now(), leg(debits), leg(credits), "test")
+        .expect("valid test transaction")
 }
 
 #[test]

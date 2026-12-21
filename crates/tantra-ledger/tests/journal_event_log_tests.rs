@@ -134,17 +134,18 @@ fn restore_rejects_duplicate_id_with_index() {
 }
 
 #[test]
-fn restore_rejects_unbalanced_transaction_with_index() {
-    let mut bad = tx("t2", dec("2"));
-    bad.credits = legs(AccountCode::OPENING_CAPITAL, dec("3"));
+fn tampered_unbalanced_snapshot_fails_to_deserialize() {
     let snap = LedgerSnapshot {
         schema_version: LEDGER_SNAPSHOT_SCHEMA_VERSION,
-        transactions: vec![tx("t1", dec("1")), bad],
+        transactions: vec![tx("t1", dec("1")), tx("t2", dec("2"))],
     };
-    match DoubleEntryLedger::restore(snap) {
-        Err(LedgerLogError::Replay { index, .. }) => assert_eq!(index, 1),
-        other => panic!("expected Replay, got {other:?}"),
-    }
+    let mut v = serde_json::to_value(&snap).expect("serialize");
+    let credits = v["transactions"][1]["credits"]
+        .as_object_mut()
+        .expect("credits object");
+    let key = credits.keys().next().expect("a credit leg").clone();
+    credits.insert(key, serde_json::Value::String("3".to_string()));
+    assert!(serde_json::from_value::<LedgerSnapshot>(v).is_err());
 }
 
 #[test]

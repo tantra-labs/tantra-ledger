@@ -8,7 +8,6 @@ use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use tantra_ledger::journal::{
     AccountCode, AccountKind, DoubleEntryLedger, LedgerError, NormalSide, Transaction,
-    post_transaction,
 };
 
 fn fixed_now() -> DateTime<Utc> {
@@ -22,14 +21,16 @@ fn legs(items: &[(&str, i64)]) -> BTreeMap<AccountCode, Decimal> {
         .collect()
 }
 
+fn try_tx(
+    id: &str,
+    debits: &[(&str, i64)],
+    credits: &[(&str, i64)],
+) -> Result<Transaction, LedgerError> {
+    Transaction::try_new(id, fixed_now(), legs(debits), legs(credits), "test")
+}
+
 fn tx(id: &str, debits: &[(&str, i64)], credits: &[(&str, i64)]) -> Transaction {
-    Transaction {
-        id: id.to_string(),
-        timestamp: fixed_now(),
-        debits: legs(debits),
-        credits: legs(credits),
-        description: "test".to_string(),
-    }
+    try_tx(id, debits, credits).expect("valid test transaction")
 }
 
 fn deposit(id: &str, amount: i64) -> Transaction {
@@ -143,42 +144,33 @@ fn transaction_try_new_rejects_invalid() {
 }
 
 #[test]
-fn empty_transaction_rejected_by_post_and_post_transaction() {
-    let empty = tx("e", &[], &[]);
-    assert!(post_transaction(&empty).is_err());
-    let mut ledger = DoubleEntryLedger::new();
-    assert!(ledger.post(empty).is_err());
+fn empty_transaction_unconstructible() {
+    let ledger = DoubleEntryLedger::new();
+    assert!(try_tx("e", &[], &[]).is_err());
     assert!(ledger.transactions().is_empty());
 }
 
 #[test]
 fn zero_leg_rejected() {
-    let zero = tx(
+    let zero = try_tx(
         "z",
         &[(AccountCode::CASH_AT_BROKER, 0)],
         &[(AccountCode::OPENING_CAPITAL, 0)],
     );
-    assert!(post_transaction(&zero).is_err());
-    let mut ledger = DoubleEntryLedger::new();
-    assert!(matches!(ledger.post(zero), Err(LedgerError::InvalidAmount)));
+    assert!(matches!(zero, Err(LedgerError::InvalidAmount)));
+    let ledger = DoubleEntryLedger::new();
+    assert!(ledger.transactions().is_empty());
 }
 
 #[test]
 fn unknown_account_rejected_without_mutation() {
-    let mut ledger = DoubleEntryLedger::new();
-    let bad = tx(
+    let ledger = DoubleEntryLedger::new();
+    let bad = try_tx(
         "u",
         &[("Mystery:Account", 5)],
         &[(AccountCode::OPENING_CAPITAL, 5)],
     );
-    assert!(matches!(
-        post_transaction(&bad),
-        Err(LedgerError::UnknownAccount(_))
-    ));
-    assert!(matches!(
-        ledger.post(bad),
-        Err(LedgerError::UnknownAccount(_))
-    ));
+    assert!(matches!(bad, Err(LedgerError::UnknownAccount(_))));
     assert!(ledger.debit_balances().is_empty());
     assert!(ledger.credit_balances().is_empty());
     assert!(ledger.transactions().is_empty());
@@ -243,7 +235,7 @@ fn from_log_propagates_errors() {
         DoubleEntryLedger::from_log(vec![deposit("x", 1), deposit("x", 2)]),
         Err(LedgerError::DuplicateEntry(_))
     ));
-    assert!(DoubleEntryLedger::from_log(vec![tx("e", &[], &[])]).is_err());
+    assert!(try_tx("e", &[], &[]).is_err());
     assert!(
         DoubleEntryLedger::from_log(Vec::<Transaction>::new())
             .unwrap()
@@ -291,13 +283,14 @@ fn arb_tx(idx: usize) -> impl Strategy<Value = Transaction> {
                 credits.insert(AccountCode::new(CHART[credit_set[0]]), first);
                 credits.insert(AccountCode::new(CHART[credit_set[1]]), total - first);
             }
-            Transaction {
-                id: format!("p{idx}"),
-                timestamp: Utc.with_ymd_and_hms(2026, 1, 2, 9, 15, 0).unwrap(),
+            Transaction::try_new(
+                format!("p{idx}"),
+                Utc.with_ymd_and_hms(2026, 1, 2, 9, 15, 0).unwrap(),
                 debits,
                 credits,
-                description: "prop".to_string(),
-            }
+                "prop",
+            )
+            .expect("generated transaction is balanced")
         })
 }
 
@@ -323,4 +316,37 @@ proptest! {
         prop_assert_eq!(replayed.transactions(), ledger.transactions());
         prop_assert_eq!(replayed.total_debits(), replayed.total_credits());
     }
+}
+
+fn deposit_json() -> serde_json::Value {
+    serde_json::to_value(deposit("w", 10)).expect("serialize")
+}
+
+#[test]
+fn deserializing_unbalanced_transaction_fails() {
+    let mut v = deposit_json();
+    v["credits"][AccountCode::OPENING_CAPITAL] = serde_json::Value::String("9".to_string());
+    assert!(serde_json::from_value::<Transaction>(v).is_err());
+}
+
+#[test]
+fn deserializing_empty_credits_fails() {
+    let mut v = deposit_json();
+    v["credits"] = serde_json::json!({});
+    assert!(serde_json::from_value::<Transaction>(v).is_err());
+}
+
+#[test]
+fn deserializing_unknown_account_fails() {
+    let mut v = deposit_json();
+    v["debits"] = serde_json::json!({ "Mystery:Account": "10" });
+    assert!(serde_json::from_value::<Transaction>(v).is_err());
+}
+
+#[test]
+fn valid_transaction_json_round_trips() {
+    let t = deposit("w", 10);
+    let back: Transaction = serde_json::from_value(deposit_json()).expect("round trip");
+    assert_eq!(back, t);
+    assert_eq!(back.id(), "w");
 }

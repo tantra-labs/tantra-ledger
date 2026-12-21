@@ -13,8 +13,9 @@ use tantra_core::{
     Exchange, InstrumentId, Money, OrderRequest, OrderSide, OrderType, Price, Quantity, TimeInForce,
 };
 use tantra_ledger::oms::{
-    ClientOrderId, FillOutcome, MAX_QUANTITY_PER_ORDER, OrderError, OrderStateMachine, OrderStatus,
-    TransitionError, build_order_ack, submit_order, validate_fill_report, validate_order_params,
+    ClientOrderId, FillOutcome, MAX_QUANTITY_PER_ORDER, OrderEntry, OrderEntryParts, OrderError,
+    OrderStateMachine, OrderStatus, TransitionError, build_order_ack, submit_order,
+    validate_fill_report, validate_order_params,
 };
 use uuid::Uuid;
 
@@ -173,15 +174,22 @@ fn test_cancel_unknown_order_not_found() {
 fn test_cancel_terminal_order_rejected() {
     let mut oms = OrderStateMachine::new();
     let cid = ClientOrderId::from_uuid(fixed_uuid(7));
-    oms.register_request_ids(
-        cid,
-        fixed_uuid(7),
-        "OMS-7",
-        OrderStatus::Filled,
-        Quantity::from_u64(10),
-        fixed_time(),
-    )
-    .expect("register ok");
+    let filled = OrderEntry::restore(OrderEntryParts {
+        client_order_id: cid,
+        client_order_uuid: fixed_uuid(7),
+        order_id: "OMS-7".to_string(),
+        state: OrderStatus::Filled,
+        target_quantity: Quantity::from_u64(10),
+        filled_quantity: Quantity::from_u64(10),
+        created_at: fixed_time(),
+        updated_at: fixed_time(),
+        avg_fill_price: Some(Price::from_rupees("100").unwrap()),
+        total_fees: Money::zero_inr(),
+        total_commission: Money::zero_inr(),
+        exec_ids: std::collections::BTreeSet::new(),
+    })
+    .expect("consistent filled entry");
+    oms.register_order(filled).expect("register ok");
 
     let result = oms.cancel_order(&cid, later_time());
     assert!(matches!(

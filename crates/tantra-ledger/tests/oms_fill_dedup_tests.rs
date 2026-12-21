@@ -101,7 +101,7 @@ fn vwap_is_exact() {
     oms.process_fill(&fill("e2", "110", 60), now()).unwrap();
     let entry = oms.entry(&cid).expect("entry");
     assert_eq!(
-        entry.avg_fill_price.map(|p| p.value()),
+        entry.avg_fill_price().map(|p| p.value()),
         Some(Decimal::from(106))
     );
 }
@@ -123,7 +123,7 @@ fn fees_and_commission_aggregate() {
     let snap = oms.snapshot();
     assert_eq!(snap.total_fees.amount(), Decimal::from(12));
     assert_eq!(snap.total_commission.amount(), Decimal::from(5));
-    assert_eq!(oms.entry(&cid).unwrap().exec_ids.len(), 2);
+    assert_eq!(oms.entry(&cid).unwrap().exec_ids().len(), 2);
 }
 
 #[test]
@@ -175,4 +175,33 @@ fn rejected_overshoot_leaves_entry_untouched() {
         Err(OrderError::FillExceedsTarget { .. })
     ));
     assert_eq!(oms.entry(&cid).expect("entry"), &before);
+}
+
+/// A wall clock stepping backwards must not produce a snapshot that the
+/// validating restore then refuses (`updated_at >= created_at`).
+#[test]
+fn backwards_clock_keeps_snapshot_restorable() {
+    let (mut oms, cid) = oms_with_target(100);
+    let earlier = now() - chrono::Duration::seconds(5);
+    oms.process_fill(&fill("e1", "100", 40), earlier)
+        .expect("fill applied");
+    assert_eq!(oms.entry(&cid).unwrap().updated_at(), now());
+    oms.cancel_order(&cid, earlier).expect("cancel applied");
+    let restored = OrderStateMachine::restore(oms.to_snapshot()).expect("restorable");
+    assert_eq!(restored.entry(&cid), oms.entry(&cid));
+}
+
+/// Fees that would drive the cumulative total negative are rejected
+/// all-or-nothing, matching the invariant checked on restore.
+#[test]
+fn negative_cumulative_fee_is_rejected_without_mutation() {
+    let (mut oms, cid) = oms_with_target(100);
+    let mut f = fill("e1", "100", 40);
+    f.fee = Money::inr(Decimal::from(-1));
+    assert!(matches!(
+        oms.process_fill(&f, now()),
+        Err(OrderError::FillAccounting { .. })
+    ));
+    assert_eq!(oms.get_cumulative_fill(&cid), Some(Quantity::ZERO));
+    OrderStateMachine::restore(oms.to_snapshot()).expect("restorable");
 }

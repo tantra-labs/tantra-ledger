@@ -33,7 +33,7 @@ fn money_legs_build_a_valid_transaction() {
         "fund",
     )
     .unwrap();
-    assert_eq!(tx.debits[&cash()], Decimal::from(100));
+    assert_eq!(tx.debits()[&cash()], Decimal::from(100));
     DoubleEntryLedger::new().post(tx).unwrap();
 }
 
@@ -62,7 +62,7 @@ fn repeated_account_legs_are_summed() {
         "x",
     )
     .unwrap();
-    assert_eq!(tx.debits[&cash()], Decimal::from(100));
+    assert_eq!(tx.debits()[&cash()], Decimal::from(100));
 }
 
 #[test]
@@ -102,8 +102,8 @@ proptest! {
             "p", ts(), [(cash(), inr(a)), (equity(), inr(b))], [(equity(), inr(a + b))], "",
         );
         let tx = r.unwrap();
-        let d: Decimal = tx.debits.values().copied().sum();
-        let c: Decimal = tx.credits.values().copied().sum();
+        let d: Decimal = tx.debits().values().copied().sum();
+        let c: Decimal = tx.credits().values().copied().sum();
         prop_assert_eq!(d, c);
         let jt = JournalTransaction::try_from(&tx).unwrap();
         prop_assert_eq!(Transaction::try_from(&jt).unwrap(), tx);

@@ -119,7 +119,7 @@ fn archive_returns_only_old_terminal_orders() {
         .unwrap();
     let out = oms.archive_terminal(t0() + Duration::seconds(50));
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0].client_order_id, cid(0));
+    assert_eq!(out[0].client_order_id(), cid(0));
     assert_eq!(oms.all_order_ids().len(), 2);
     assert_eq!(oms.snapshot().total_orders, 2);
     let restored = OrderStateMachine::restore(oms.to_snapshot()).unwrap();

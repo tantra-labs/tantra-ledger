@@ -144,8 +144,8 @@ fn delivery_wrappers_match_for_delivery() {
     )
     .unwrap();
     assert_eq!(a.transactions(), b.transactions());
-    assert_eq!(a.transactions()[1].description, "Equity buy execution");
-    assert_eq!(a.transactions()[2].description, "Equity sell execution");
+    assert_eq!(a.transactions()[1].description(), "Equity buy execution");
+    assert_eq!(a.transactions()[2].description(), "Equity sell execution");
     assert_eq!(a.holdings_balance(), b.holdings_balance());
     assert_eq!(a.total_holdings_balance(), a.holdings_balance());
 }
@@ -162,7 +162,7 @@ fn non_delivery_description_includes_product() {
             &charges(1),
         )
         .unwrap();
-    assert!(ledger.transactions()[1].description.contains("INTRADAY"));
+    assert!(ledger.transactions()[1].description().contains("INTRADAY"));
 }
 
 #[test]

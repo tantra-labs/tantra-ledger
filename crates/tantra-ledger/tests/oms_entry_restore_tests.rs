@@ -5,7 +5,9 @@ use proptest::prelude::*;
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 use tantra_core::{ClientOrderId, Money, OrderStatus, Price, Quantity};
-use tantra_ledger::oms::{OrderEntry, OrderEntryParts, OrderLogError};
+use tantra_ledger::oms::{
+    OrderEntry, OrderEntryParts, OrderLogError, OrderStateMachine, TransitionError,
+};
 use uuid::Uuid;
 
 fn t0() -> DateTime<Utc> {
@@ -37,9 +39,9 @@ fn invalid(p: OrderEntryParts) -> bool {
 #[test]
 fn valid_parts_round_trip_through_accessors() {
     let e = OrderEntry::restore(parts(OrderStatus::PartiallyFilled, 10, 4)).unwrap();
-    assert_eq!(e.state, OrderStatus::PartiallyFilled);
-    assert_eq!(e.filled_quantity, Quantity::from_u64(4));
-    assert_eq!(e.target_quantity, Quantity::from_u64(10));
+    assert_eq!(e.state(), OrderStatus::PartiallyFilled);
+    assert_eq!(e.filled_quantity(), Quantity::from_u64(4));
+    assert_eq!(e.target_quantity(), Quantity::from_u64(10));
 }
 
 #[test]
@@ -124,4 +126,48 @@ proptest! {
         let got = OrderEntry::restore(parts(state, target, filled));
         prop_assert_eq!(got.is_ok(), consistent);
     }
+}
+
+fn register_rejects(state: OrderStatus, target: u64) {
+    let mut oms = OrderStateMachine::new();
+    let entry = OrderEntry::new(
+        ClientOrderId::from_uuid(Uuid::from_u128(7)),
+        Uuid::from_u128(7),
+        "order-7",
+        state,
+        Quantity::from_u64(target),
+        t0(),
+    );
+    let id = entry.client_order_id();
+    assert!(matches!(
+        oms.register_order(entry),
+        Err(TransitionError::InvalidEntry { .. })
+    ));
+    assert!(oms.entry(&id).is_none());
+}
+
+#[test]
+fn register_order_rejects_filled_entry_with_zero_fill() {
+    register_rejects(OrderStatus::Filled, 10);
+}
+
+#[test]
+fn register_order_rejects_partially_filled_entry_with_zero_fill() {
+    register_rejects(OrderStatus::PartiallyFilled, 10);
+}
+
+#[test]
+fn overfilled_entry_json_fails_to_deserialize() {
+    let e = OrderEntry::restore(parts(OrderStatus::PartiallyFilled, 10, 4)).unwrap();
+    let mut v = serde_json::to_value(&e).unwrap();
+    v["filled_quantity"] = serde_json::to_value(Quantity::from_u64(11)).unwrap();
+    assert!(serde_json::from_value::<OrderEntry>(v).is_err());
+}
+
+#[test]
+fn valid_entry_json_round_trips() {
+    let e = OrderEntry::restore(parts(OrderStatus::PartiallyFilled, 10, 4)).unwrap();
+    let back: OrderEntry =
+        serde_json::from_value(serde_json::to_value(&e).unwrap()).expect("round trip");
+    assert_eq!(back, e);
 }

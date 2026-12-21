@@ -51,10 +51,10 @@ fn acknowledge_moves_pending_new_to_new() {
     let (mut oms, cid) = oms(OrderStatus::PendingNew);
     assert_eq!(oms.acknowledge_order(&cid, at(2)), Ok(OrderStatus::New));
     assert_eq!(oms.get_state(&cid), Some(OrderStatus::New));
-    assert_eq!(oms.entry(&cid).unwrap().updated_at, at(2));
+    assert_eq!(oms.entry(&cid).unwrap().updated_at(), at(2));
     // A repeated ack is a no-op.
     assert_eq!(oms.acknowledge_order(&cid, at(3)), Ok(OrderStatus::New));
-    assert_eq!(oms.entry(&cid).unwrap().updated_at, at(2));
+    assert_eq!(oms.entry(&cid).unwrap().updated_at(), at(2));
 }
 
 #[test]

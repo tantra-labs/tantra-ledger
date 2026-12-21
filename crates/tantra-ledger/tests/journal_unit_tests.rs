@@ -11,8 +11,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use tantra_ledger::journal::{
-    AccountCode, GoldenTestRunner, TaxCalculator, Transaction, post_transaction,
-    sample_zerodha_delivery_buy_trade,
+    AccountCode, GoldenTestRunner, TaxCalculator, Transaction, sample_zerodha_delivery_buy_trade,
 };
 
 /// Fixed stamp injected by the tests, standing in for the deleted
@@ -23,50 +22,50 @@ fn fixed_now() -> DateTime<Utc> {
 
 #[test]
 fn test_post_transaction_balanced() {
-    let tx = Transaction {
-        id: "tx_001".to_string(),
-        timestamp: fixed_now(),
-        debits: BTreeMap::from([(
+    let tx = Transaction::try_new(
+        "tx_001",
+        fixed_now(),
+        BTreeMap::from([(
             AccountCode::new(AccountCode::CASH_AT_BROKER),
             Decimal::from(1000),
         )]),
-        credits: BTreeMap::from([(
+        BTreeMap::from([(
             AccountCode::new(AccountCode::INCOME_REALIZED_PNL),
             Decimal::from(1000),
         )]),
-        description: "Test transaction".to_string(),
-    };
-    assert!(post_transaction(&tx).is_ok());
+        "Test transaction",
+    );
+    assert!(tx.is_ok());
 }
 
 #[test]
 fn test_post_transaction_unbalanced() {
-    let tx = Transaction {
-        id: "tx_002".to_string(),
-        timestamp: fixed_now(),
-        debits: BTreeMap::from([(
+    let tx = Transaction::try_new(
+        "tx_002",
+        fixed_now(),
+        BTreeMap::from([(
             AccountCode::new(AccountCode::CASH_AT_BROKER),
             Decimal::from(1000),
         )]),
-        credits: BTreeMap::from([(
+        BTreeMap::from([(
             AccountCode::new(AccountCode::INCOME_REALIZED_PNL),
             Decimal::from(500),
         )]),
-        description: "Unbalanced transaction".to_string(),
-    };
-    assert!(post_transaction(&tx).is_err());
+        "Unbalanced transaction",
+    );
+    assert!(tx.is_err());
 }
 
 #[test]
 fn test_post_transaction_rejects_empty_and_zero() {
-    let empty = Transaction {
-        id: "tx_empty".to_string(),
-        timestamp: fixed_now(),
-        debits: BTreeMap::new(),
-        credits: BTreeMap::new(),
-        description: "Empty".to_string(),
-    };
-    assert!(post_transaction(&empty).is_err());
+    let empty = Transaction::try_new(
+        "tx_empty",
+        fixed_now(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        "Empty",
+    );
+    assert!(empty.is_err());
 }
 
 #[test]
@@ -115,20 +114,20 @@ fn test_dp_charges_non_delivery() {
 
 #[test]
 fn test_transaction_balance() {
-    let tx = Transaction {
-        id: "tx_test".to_string(),
-        timestamp: fixed_now(),
-        debits: BTreeMap::from([(
+    let tx = Transaction::try_new(
+        "tx_test",
+        fixed_now(),
+        BTreeMap::from([(
             AccountCode::new(AccountCode::CASH_AT_BROKER),
             Decimal::from(500),
         )]),
-        credits: BTreeMap::from([(
+        BTreeMap::from([(
             AccountCode::new(AccountCode::INCOME_REALIZED_PNL),
             Decimal::from(500),
         )]),
-        description: "Test transaction".to_string(),
-    };
-    assert!(post_transaction(&tx).is_ok());
+        "Test transaction",
+    );
+    assert!(tx.is_ok());
 }
 
 // ————————————————————————————————————————

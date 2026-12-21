@@ -189,6 +189,13 @@ pub enum TransitionError {
         /// The offending client order ID.
         client_order_id: String,
     },
+    /// The entry violates an [`OrderEntry`] invariant (e.g. state inconsistent
+    /// with the filled quantity).
+    #[error("invalid order entry: {reason}")]
+    InvalidEntry {
+        /// Description of the violated invariant.
+        reason: String,
+    },
 }
 
 // ———————————————————————————————————————————————————————————————————
@@ -285,35 +292,20 @@ pub struct PortfolioRiskState {
 /// canonical string key ([`ClientOrderId`]) and the correlation UUID embedded
 /// in the wire request, so acknowledgements can be built without re-parsing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "OrderEntryParts")]
 pub struct OrderEntry {
-    /// Canonical client order identifier (state-machine key).
-    pub client_order_id: ClientOrderId,
-    /// Correlation UUID carried by the originating [`OrderRequest`].
-    pub client_order_uuid: Uuid,
-    /// Platform-assigned order identifier (deterministic, derived from the request).
-    pub order_id: String,
-    /// Current lifecycle state.
-    pub state: OrderStatus,
-    /// Confirmed target quantity from the submitted request.
-    pub target_quantity: Quantity,
-    /// Cumulative filled quantity (never exceeds [`OrderEntry::target_quantity`]).
-    pub filled_quantity: Quantity,
-    /// Creation timestamp injected by the caller.
-    pub created_at: DateTime<Utc>,
-    /// Last transition timestamp injected by the caller.
-    pub updated_at: DateTime<Utc>,
-    /// Decimal volume-weighted average fill price (`None` until the first
-    /// fill); non-terminating quotients round at `rust_decimal`'s 28-digit
-    /// precision.
-    pub avg_fill_price: Option<Price>,
-    /// Cumulative total cost (fees incl. brokerage) of applied fills.
-    pub total_fees: Money,
-    /// Cumulative broker commission of applied fills.
-    pub total_commission: Money,
-    /// Fill ids (broker exec ids) already applied; bounded by
-    /// [`MAX_FILLS_PER_ORDER`]. An order that reaches the bound rejects further
-    /// fills with [`OrderError::TooManyFills`] and needs operator reconciliation.
-    pub exec_ids: BTreeSet<String>,
+    client_order_id: ClientOrderId,
+    client_order_uuid: Uuid,
+    order_id: String,
+    state: OrderStatus,
+    target_quantity: Quantity,
+    filled_quantity: Quantity,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    avg_fill_price: Option<Price>,
+    total_fees: Money,
+    total_commission: Money,
+    exec_ids: BTreeSet<String>,
 }
 
 /// Result of [`OrderStateMachine::process_fill`].
@@ -463,7 +455,7 @@ pub struct Transition {
 
 /// Raw field set used to rebuild an [`OrderEntry`] from persisted state via
 /// [`OrderEntry::restore`] (gap 0016(a)). Field meanings match [`OrderEntry`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OrderEntryParts {
     /// See [`OrderEntry::client_order_id`].
     pub client_order_id: ClientOrderId,
@@ -491,6 +483,14 @@ pub struct OrderEntryParts {
     pub exec_ids: BTreeSet<String>,
 }
 
+impl TryFrom<OrderEntryParts> for OrderEntry {
+    type Error = OrderLogError;
+
+    fn try_from(parts: OrderEntryParts) -> Result<Self, Self::Error> {
+        Self::restore(parts)
+    }
+}
+
 impl OrderEntry {
     /// Rebuild an entry from persisted fields, validating its invariants.
     ///
@@ -503,39 +503,7 @@ impl OrderEntry {
     /// # Errors
     /// [`OrderLogError::Invalid`] naming the violated invariant.
     pub fn restore(parts: OrderEntryParts) -> Result<Self, OrderLogError> {
-        let id = parts.client_order_id;
-        let bad = |why: &str| Err(OrderLogError::Invalid(format!("order {id}: {why}")));
-        let (target, filled) = (parts.target_quantity.value(), parts.filled_quantity.value());
-        if target <= Decimal::ZERO {
-            return bad("target quantity must be positive");
-        }
-        if filled > target {
-            return bad("filled quantity exceeds target");
-        }
-        let state_ok = match parts.state {
-            OrderStatus::PendingNew | OrderStatus::New => filled.is_zero(),
-            OrderStatus::PartiallyFilled => filled > Decimal::ZERO && filled < target,
-            OrderStatus::Filled => filled == target,
-            OrderStatus::Cancelled | OrderStatus::Rejected | OrderStatus::Expired => true,
-        };
-        if !state_ok {
-            return bad("state inconsistent with filled quantity");
-        }
-        if parts.avg_fill_price.is_some() != (filled > Decimal::ZERO) {
-            return bad("average fill price must be present iff quantity is filled");
-        }
-        if parts.updated_at < parts.created_at {
-            return bad("updated_at precedes created_at");
-        }
-        if parts.total_fees.amount() < Decimal::ZERO
-            || parts.total_commission.amount() < Decimal::ZERO
-        {
-            return bad("fees and commission must be non-negative");
-        }
-        if parts.exec_ids.len() > MAX_FILLS_PER_ORDER {
-            return bad("too many exec ids");
-        }
-        Ok(Self {
+        let entry = Self {
             client_order_id: parts.client_order_id,
             client_order_uuid: parts.client_order_uuid,
             order_id: parts.order_id,
@@ -548,7 +516,128 @@ impl OrderEntry {
             total_fees: parts.total_fees,
             total_commission: parts.total_commission,
             exec_ids: parts.exec_ids,
-        })
+        };
+        entry.validate()?;
+        Ok(entry)
+    }
+
+    /// Check the invariants documented on [`OrderEntry::restore`].
+    fn validate(&self) -> Result<(), OrderLogError> {
+        let id = self.client_order_id;
+        let bad = |why: &str| Err(OrderLogError::Invalid(format!("order {id}: {why}")));
+        let (target, filled) = (self.target_quantity.value(), self.filled_quantity.value());
+        if target <= Decimal::ZERO {
+            return bad("target quantity must be positive");
+        }
+        if filled > target {
+            return bad("filled quantity exceeds target");
+        }
+        let state_ok = match self.state {
+            OrderStatus::PendingNew | OrderStatus::New => filled.is_zero(),
+            OrderStatus::PartiallyFilled => filled > Decimal::ZERO && filled < target,
+            OrderStatus::Filled => filled == target,
+            OrderStatus::Cancelled | OrderStatus::Rejected | OrderStatus::Expired => true,
+        };
+        if !state_ok {
+            return bad("state inconsistent with filled quantity");
+        }
+        if self.avg_fill_price.is_some() != (filled > Decimal::ZERO) {
+            return bad("average fill price must be present iff quantity is filled");
+        }
+        if self.updated_at < self.created_at {
+            return bad("updated_at precedes created_at");
+        }
+        if self.total_fees.amount() < Decimal::ZERO
+            || self.total_commission.amount() < Decimal::ZERO
+        {
+            return bad("fees and commission must be non-negative");
+        }
+        if self.exec_ids.len() > MAX_FILLS_PER_ORDER {
+            return bad("too many exec ids");
+        }
+        Ok(())
+    }
+
+    /// Record a mutation time; a caller clock that steps backwards never moves
+    /// `updated_at` back, so a live entry always satisfies [`Self::validate`].
+    fn touch(&mut self, now: DateTime<Utc>) {
+        self.updated_at = self.updated_at.max(now);
+    }
+
+    /// Canonical client order identifier (state-machine key).
+    #[must_use]
+    pub fn client_order_id(&self) -> ClientOrderId {
+        self.client_order_id
+    }
+
+    /// Correlation UUID carried by the originating [`OrderRequest`].
+    #[must_use]
+    pub fn client_order_uuid(&self) -> Uuid {
+        self.client_order_uuid
+    }
+
+    /// Platform-assigned order identifier (deterministic, derived from the request).
+    #[must_use]
+    pub fn order_id(&self) -> &str {
+        &self.order_id
+    }
+
+    /// Current lifecycle state.
+    #[must_use]
+    pub fn state(&self) -> OrderStatus {
+        self.state
+    }
+
+    /// Confirmed target quantity from the submitted request.
+    #[must_use]
+    pub fn target_quantity(&self) -> Quantity {
+        self.target_quantity
+    }
+
+    /// Cumulative filled quantity (never exceeds [`OrderEntry::target_quantity`]).
+    #[must_use]
+    pub fn filled_quantity(&self) -> Quantity {
+        self.filled_quantity
+    }
+
+    /// Creation timestamp injected by the caller.
+    #[must_use]
+    pub fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    /// Last transition timestamp injected by the caller.
+    #[must_use]
+    pub fn updated_at(&self) -> DateTime<Utc> {
+        self.updated_at
+    }
+
+    /// Decimal volume-weighted average fill price (`None` until the first
+    /// fill); non-terminating quotients round at `rust_decimal`'s 28-digit
+    /// precision.
+    #[must_use]
+    pub fn avg_fill_price(&self) -> Option<Price> {
+        self.avg_fill_price
+    }
+
+    /// Cumulative total cost (fees incl. brokerage) of applied fills.
+    #[must_use]
+    pub fn total_fees(&self) -> Money {
+        self.total_fees
+    }
+
+    /// Cumulative broker commission of applied fills.
+    #[must_use]
+    pub fn total_commission(&self) -> Money {
+        self.total_commission
+    }
+
+    /// Fill ids (broker exec ids) already applied; bounded by
+    /// [`MAX_FILLS_PER_ORDER`]. An order that reaches the bound rejects further
+    /// fills with [`OrderError::TooManyFills`] and needs operator reconciliation.
+    #[must_use]
+    pub fn exec_ids(&self) -> &BTreeSet<String> {
+        &self.exec_ids
     }
 
     /// Convenience for constructing a fresh (unfilled) entry.
@@ -700,12 +789,7 @@ impl OrderStateMachine {
         }
         let mut orders = BTreeMap::new();
         for entry in snapshot.orders {
-            if entry.filled_quantity.value() > entry.target_quantity.value() {
-                return Err(OrderLogError::Invalid(format!(
-                    "order {} filled quantity exceeds target",
-                    entry.client_order_id
-                )));
-            }
+            entry.validate()?;
             let id = entry.client_order_id;
             if orders.insert(id, entry).is_some() {
                 return Err(OrderLogError::Invalid(format!("duplicate order id {id}")));
@@ -1005,9 +1089,15 @@ impl OrderStateMachine {
     /// Register a fully-formed order entry.
     ///
     /// # Errors
-    /// [`TransitionError::DuplicateClientOrderId`] when the key already exists.
+    /// [`TransitionError::DuplicateClientOrderId`] when the key already exists;
+    /// [`TransitionError::InvalidEntry`] when the entry violates its invariants.
     pub fn register_order(&mut self, entry: OrderEntry) -> Result<(), TransitionError> {
         self.check_idempotency(&entry.client_order_id)?;
+        entry
+            .validate()
+            .map_err(|e| TransitionError::InvalidEntry {
+                reason: e.to_string(),
+            })?;
         self.orders.insert(entry.client_order_id, entry);
         Ok(())
     }
@@ -1070,6 +1160,7 @@ impl OrderStateMachine {
             TransitionError::DuplicateClientOrderId { client_order_id } => {
                 OrderError::DuplicateClientOrderId(client_order_id)
             }
+            TransitionError::InvalidEntry { .. } => OrderError::InvalidParameters,
             other => OrderError::BrokerError(other.to_string()),
         })?;
         Ok(build_order_ack(request, now))
@@ -1251,7 +1342,7 @@ impl OrderStateMachine {
             return Err(OrderError::InvalidParameters);
         }
         entry.target_quantity = new_quantity;
-        entry.updated_at = now;
+        entry.touch(now);
         Ok(())
     }
 
@@ -1335,7 +1426,7 @@ impl OrderStateMachine {
                 OrderStateMachine::transition(entry.state, OrderStatus::New).map_err(|_| {
                     OrderError::BrokerError("illegal transition PendingNew -> New".into())
                 })?;
-            entry.updated_at = now;
+            entry.touch(now);
         }
         Ok(entry.state)
     }
@@ -1362,7 +1453,7 @@ impl OrderStateMachine {
             OrderError::BrokerError(format!("illegal transition {from:?} -> {to:?}"))
         })?;
         entry.state = to;
-        entry.updated_at = now;
+        entry.touch(now);
         if to == OrderStatus::Cancelled {
             self.counters.total_cancelled += 1;
         }
@@ -1468,6 +1559,9 @@ impl OrderStateMachine {
                 .map_err(|_| accounting())?,
             None => entry.total_commission,
         };
+        if new_fees.amount() < Decimal::ZERO || new_commission.amount() < Decimal::ZERO {
+            return Err(accounting());
+        }
         let new_qty = Quantity::try_new(projected).map_err(|_| accounting())?;
         let state = if late {
             entry.state
@@ -1488,7 +1582,7 @@ impl OrderStateMachine {
         entry.total_fees = new_fees;
         entry.total_commission = new_commission;
         entry.exec_ids.insert(fill.fill_id.clone());
-        entry.updated_at = now;
+        entry.touch(now);
         entry.state = state;
         let c = &mut self.counters;
         c.total_fees += fill.fee.amount();

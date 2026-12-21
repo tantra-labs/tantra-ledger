@@ -207,15 +207,39 @@ impl From<String> for AccountCode {
 
 /// A balanced double-entry journal transaction.
 /// Every transaction has equal total debits and credits across the chart of accounts.
+///
+/// Fields are private: construct via [`Transaction::try_new`] (validating);
+/// deserialization also validates.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "TransactionWire")]
 pub struct Transaction {
-    pub id: String,
-    pub timestamp: DateTime<Utc>,
+    id: String,
+    timestamp: DateTime<Utc>,
     #[serde(with = "decimal_map")]
-    pub debits: BTreeMap<AccountCode, Decimal>,
+    debits: BTreeMap<AccountCode, Decimal>,
     #[serde(with = "decimal_map")]
-    pub credits: BTreeMap<AccountCode, Decimal>,
-    pub description: String,
+    credits: BTreeMap<AccountCode, Decimal>,
+    description: String,
+}
+
+/// Unvalidated wire form of [`Transaction`].
+#[derive(serde::Deserialize)]
+struct TransactionWire {
+    id: String,
+    timestamp: DateTime<Utc>,
+    #[serde(with = "decimal_map")]
+    debits: BTreeMap<AccountCode, Decimal>,
+    #[serde(with = "decimal_map")]
+    credits: BTreeMap<AccountCode, Decimal>,
+    description: String,
+}
+
+impl TryFrom<TransactionWire> for Transaction {
+    type Error = LedgerError;
+
+    fn try_from(w: TransactionWire) -> Result<Self, Self::Error> {
+        Self::try_new(w.id, w.timestamp, w.debits, w.credits, w.description)
+    }
 }
 
 /// Wire encoding for leg amounts: normalized canonical decimal strings.
@@ -279,6 +303,36 @@ pub enum LedgerLogError {
 }
 
 impl Transaction {
+    /// Transaction identifier (unique per ledger).
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Posting timestamp.
+    #[must_use]
+    pub fn timestamp(&self) -> DateTime<Utc> {
+        self.timestamp
+    }
+
+    /// Debit legs by account.
+    #[must_use]
+    pub fn debits(&self) -> &BTreeMap<AccountCode, Decimal> {
+        &self.debits
+    }
+
+    /// Credit legs by account.
+    #[must_use]
+    pub fn credits(&self) -> &BTreeMap<AccountCode, Decimal> {
+        &self.credits
+    }
+
+    /// Free-form description.
+    #[must_use]
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
     /// Validating constructor; see [`Transaction::validate`] rules.
     pub fn try_new(
         id: impl Into<String>,
@@ -408,12 +462,6 @@ impl TryFrom<&crate::repository::JournalTransaction> for Transaction {
             jt.description.clone(),
         )
     }
-}
-
-/// Validate a transaction without posting it (same rules as
-/// [`DoubleEntryLedger::post`], minus the duplicate-id check).
-pub fn post_transaction(transaction: &Transaction) -> Result<(), LedgerError> {
-    transaction.validate()
 }
 
 /// Canonical Double-Entry General Ledger.

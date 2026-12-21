@@ -46,12 +46,12 @@ fn golden_fill_stream_dedupes_and_aggregates() {
     assert_eq!(dup, exp["duplicate_fills"].as_u64().unwrap());
     let entry = oms.entry(&req.client_order_id).unwrap();
     assert_eq!(
-        entry.filled_quantity.value().to_string(),
+        entry.filled_quantity().value().to_string(),
         exp["filled_quantity"].as_str().unwrap()
     );
     assert_eq!(
         entry
-            .avg_fill_price
+            .avg_fill_price()
             .unwrap()
             .value()
             .normalize()
@@ -59,7 +59,7 @@ fn golden_fill_stream_dedupes_and_aggregates() {
         exp["avg_fill_price"].as_str().unwrap()
     );
     assert_eq!(
-        format!("{:?}", entry.state),
+        format!("{:?}", entry.state()),
         exp["final_status"].as_str().unwrap()
     );
 }
