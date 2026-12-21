@@ -146,6 +146,8 @@ impl AccountCode {
     pub const EXPENSES_EXCHANGE_FEES: &'static str = "Expenses:ExchangeFees";
     pub const EXPENSES_SEBI_FEES: &'static str = "Expenses:SEBIFees";
     pub const EXPENSES_DP_CHARGES: &'static str = "Expenses:DPCharges";
+    /// A fee charged as one total, whose split into the accounts above is not known.
+    pub const EXPENSES_FEES_UNITEMIZED: &'static str = "Expenses:FeesUnitemized";
     pub const INCOME_REALIZED_PNL: &'static str = "Income:RealizedPnL";
 
     /// Holdings account for a product segment.
@@ -711,13 +713,20 @@ impl DoubleEntryLedger {
         .sum()
     }
 
+    /// Fees incurred that were reported only as a total.
+    pub fn unitemized_fees(&self) -> Decimal {
+        self.net_debit_balance(&AccountCode::new(AccountCode::EXPENSES_FEES_UNITEMIZED))
+    }
+
     /// Verifies the fundamental balance sheet accounting identity:
     /// Cash + Holdings == Opening Capital + Realized PnL - Statutory Charges - Brokerage
+    /// - Unitemized Fees
     pub fn verify_accounting_identity(&self) -> Result<(), (Decimal, Decimal)> {
         let lhs = self.cash_balance() + self.total_holdings_balance();
         let rhs = self.opening_capital() + self.realized_pnl()
             - self.statutory_charges()
-            - self.brokerage();
+            - self.brokerage()
+            - self.unitemized_fees();
         if lhs == rhs { Ok(()) } else { Err((lhs, rhs)) }
     }
 

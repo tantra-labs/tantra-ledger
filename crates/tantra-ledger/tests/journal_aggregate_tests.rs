@@ -350,3 +350,29 @@ fn valid_transaction_json_round_trips() {
     assert_eq!(back, t);
     assert_eq!(back.id(), "w");
 }
+
+#[test]
+fn unitemized_fees_are_part_of_the_accounting_identity() {
+    let mut ledger = DoubleEntryLedger::new();
+    let leg =
+        |code: &str, amount: i64| BTreeMap::from([(AccountCode::new(code), Decimal::from(amount))]);
+    let ts = chrono::DateTime::UNIX_EPOCH;
+    let deposit = Transaction::try_new(
+        "deposit",
+        ts,
+        leg(AccountCode::CASH_AT_BROKER, 1000),
+        leg(AccountCode::OPENING_CAPITAL, 1000),
+        "deposit",
+    );
+    ledger.post(deposit.unwrap()).unwrap();
+    let fee = Transaction::try_new(
+        "fee",
+        ts,
+        leg(AccountCode::EXPENSES_FEES_UNITEMIZED, 7),
+        leg(AccountCode::CASH_AT_BROKER, 7),
+        "fee",
+    );
+    ledger.post(fee.unwrap()).unwrap();
+    assert_eq!(ledger.unitemized_fees(), Decimal::from(7));
+    assert_eq!(ledger.verify_accounting_identity(), Ok(()));
+}
