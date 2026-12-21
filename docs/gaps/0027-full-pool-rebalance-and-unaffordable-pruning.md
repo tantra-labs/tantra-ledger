@@ -27,6 +27,8 @@
 - Slice 1 (`3cfa93f`): `rebalance_equal_weight_lot_pool`, `prune_unaffordable_first_tranche` in `crates/tantra-ledger/src/allocation/lot_rebalance.rs`.
 - Slice 2: `simulate_equal_weight_lot_sip` over caller-supplied dated `LotSipSession`s (late listings tolerated, first-session pruning, equity curve, `xirr`/`twrr`); fixed `target_quantities` to report post-trade quantities. Tests: `tests/allocation_lot_rebalance_tests.rs` (15, incl. proptests).
 
+- Slice 3 (2026-12-21): serde `Serialize`/`Deserialize` on `RebalanceConfig`, `EqualWeightRebalancePlan`, `LotSip*` types (decimals string-wire, instrument maps as `{instrument,value}` arrays) so `tantra-ui` 0015 wasm bindings and `tantra-ffi` can cross JSON; test `lot_sip_types_round_trip_through_json`.
+
 ## Remaining
 
 1. Holdings absent from a session's prices are valued at zero in that session's equity point (documented limitation); carry last known price or flag it.

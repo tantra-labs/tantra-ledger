@@ -10,8 +10,8 @@ use tantra_core::{
     Currency, Exchange, FeeBreakdown, FeeEstimateRequest, FeeSchedulePort, PortResult,
 };
 use tantra_ledger::allocation::{
-    AllocationError, InstrumentId, LotSipConfig, LotSipSession, Money, Price, Quantity,
-    RebalanceConfig, prune_unaffordable_first_tranche, rebalance_equal_weight_lot_pool,
+    AllocationError, InstrumentId, LotSipConfig, LotSipSession, LotSipSimulation, Money, Price,
+    Quantity, RebalanceConfig, prune_unaffordable_first_tranche, rebalance_equal_weight_lot_pool,
     simulate_equal_weight_lot_sip,
 };
 
@@ -457,4 +457,25 @@ proptest! {
         prop_assert_eq!(sim.total_contributed.amount() - fees, final_equity);
         prop_assert_eq!(sim, run());
     }
+}
+
+#[test]
+fn lot_sip_types_round_trip_through_json() {
+    let sessions = [
+        sess(1, &[("A", dec!(100)), ("B", dec!(100))], dec!(1)),
+        sess(2, &[("A", dec!(100)), ("B", dec!(200))], dec!(1)),
+    ];
+    // Wire shape: sessions and config deserialize from JSON (wasm/FFI input).
+    let sessions_json = serde_json::to_string(&sessions).unwrap();
+    let back: Vec<LotSipSession> = serde_json::from_str(&sessions_json).unwrap();
+    assert_eq!(back, sessions);
+    let cfg = sip_cfg(true);
+    let cfg_back: LotSipConfig =
+        serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(cfg_back, cfg);
+    // Output round-trips, with decimals string-encoded on the wire.
+    let sim = simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &cfg).unwrap();
+    let json = serde_json::to_string(&sim).unwrap();
+    let sim_back: LotSipSimulation = serde_json::from_str(&json).unwrap();
+    assert_eq!(sim_back, sim);
 }

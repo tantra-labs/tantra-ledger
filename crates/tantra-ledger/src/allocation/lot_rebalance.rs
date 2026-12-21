@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use tantra_core::{
     Currency, FeeEstimateRequest, FeeProduct, FeeSchedulePort, InstrumentKind, OrderSide,
 };
@@ -22,7 +23,7 @@ use crate::performance::{ValuationPoint, twrr_series, xirr};
 use super::{AllocationError, InstrumentId, Money, Price, Quantity};
 
 /// Tunables for [`rebalance_equal_weight_lot_pool`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebalanceConfig {
     /// Spend residual cash on one-share buys of the most underweight names.
     pub sweep_residual: bool,
@@ -40,7 +41,7 @@ impl Default for RebalanceConfig {
 }
 
 /// Result of an equal-weight pool rebalance.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EqualWeightRebalancePlan {
     /// Fresh budget injected this tranche: `lots * sum(prices)`.
     pub sip_budget: Money,
@@ -49,10 +50,13 @@ pub struct EqualWeightRebalancePlan {
     /// Equal-weight target value per stock.
     pub per_stock_target: Money,
     /// Post-trade whole-share quantity per instrument (may be below the ideal target when cash-limited).
+    #[serde(with = "super::cashflow_mpo::instrument_map")]
     pub target_quantities: BTreeMap<InstrumentId, Quantity>,
     /// Shares sold per instrument.
+    #[serde(with = "super::cashflow_mpo::instrument_map")]
     pub sells: BTreeMap<InstrumentId, Quantity>,
     /// Shares bought per instrument (including residual sweep).
+    #[serde(with = "super::cashflow_mpo::instrument_map")]
     pub buys: BTreeMap<InstrumentId, Quantity>,
     /// Total estimated fees across all trades.
     pub fees: Money,
@@ -343,18 +347,20 @@ pub fn prune_unaffordable_first_tranche(
 }
 
 /// One dated session of a lot-SIP simulation (tantra-ledger gap 0027).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LotSipSession {
     /// Session date; strictly ascending across a simulation.
     pub date: NaiveDate,
     /// Prices of ONLY the instruments listed/priced this session.
+    #[serde(with = "super::cashflow_mpo::instrument_map")]
     pub prices: BTreeMap<InstrumentId, Price>,
     /// Fresh lots to invest this session (`>= 0`; `0` = cashless rebalance).
+    #[serde(with = "tantra_core::decimal_wire")]
     pub lots: Decimal,
 }
 
 /// Configuration for [`simulate_equal_weight_lot_sip`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LotSipConfig {
     /// Per-session rebalance tunables.
     pub rebalance: RebalanceConfig,
@@ -363,7 +369,7 @@ pub struct LotSipConfig {
 }
 
 /// One executed rebalance within a simulation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LotSipRebalanceRecord {
     /// Session date.
     pub date: NaiveDate,
@@ -372,13 +378,14 @@ pub struct LotSipRebalanceRecord {
 }
 
 /// Outcome of [`simulate_equal_weight_lot_sip`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LotSipSimulation {
     /// Cash plus holdings at each session's prices, after that session's trades.
     pub equity_curve: Vec<(NaiveDate, Money)>,
     /// Executed plans, one per session.
     pub rebalances: Vec<LotSipRebalanceRecord>,
     /// Whole-share holdings at the end (zero-quantity names included once priced).
+    #[serde(with = "super::cashflow_mpo::instrument_map")]
     pub final_holdings: BTreeMap<InstrumentId, Quantity>,
     /// Cash at the end.
     pub final_cash: Money,
@@ -389,8 +396,10 @@ pub struct LotSipSimulation {
     /// Initial cash plus every session's SIP budget.
     pub total_contributed: Money,
     /// Money-weighted annualised return; `None` if undefined.
+    #[serde(default, with = "tantra_core::decimal_wire::option")]
     pub xirr: Option<Decimal>,
     /// Cumulative time-weighted return; `None` if undefined.
+    #[serde(default, with = "tantra_core::decimal_wire::option")]
     pub twrr: Option<Decimal>,
 }
 

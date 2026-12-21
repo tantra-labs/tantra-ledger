@@ -48,7 +48,7 @@ const MAX_FIT_ITERATIONS: usize = 16;
 /// An `InstrumentId` serializes as a JSON object, which cannot be a JSON map
 /// key, so every `InstrumentId`-keyed map crosses the boundary as a sorted
 /// array of `{ instrument, value }` entries (same idea as `TargetWeights`).
-mod instrument_map {
+pub(super) mod instrument_map {
     use std::collections::BTreeMap;
 
     use serde::de::Error as _;
