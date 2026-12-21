@@ -36,7 +36,7 @@ Pure data-in, report-out comparison engine:
 
 > The runner compares with the legacy fee track; consolidating the golden
 > framework onto the canonical `compute_charges` is tracked as
-> [`docs/gaps/0010-journal-golden-framework-legacy-fees.md`](../gaps/0010-journal-golden-framework-legacy-fees.md).
+> [`docs/gaps/0010-journal-golden-framework-legacy-fees.md`](../gaps/README.md#closed-gaps).
 
 ## `CsvRecord`
 

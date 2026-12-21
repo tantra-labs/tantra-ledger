@@ -55,7 +55,7 @@ that the risk gate and broker adapters fill in around the state machine:
 | `OmsSnapshot` | Point-in-time counters: `total_orders`, `total_filled`, `total_cancelled`, `total_commission`, `total_fees`, `today_pnl`. |
 
 These types are defined but not yet wired into OMS validation — tracked as
-[`docs/gaps/0011-oms-context-types-unwired.md`](../gaps/0011-oms-context-types-unwired.md).
+[`docs/gaps/0011-oms-context-types-unwired.md`](../gaps/README.md#closed-gaps).
 
 ## Errors
 

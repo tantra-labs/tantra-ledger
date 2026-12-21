@@ -1,7 +1,7 @@
 # 0006 — tantra-ledger design review (2026-11): OMS/journal correctness, idempotent fills & event-sourced persistence
 
 **Status**: Proposed (2026-11-23)
-**Scope**: `tantra-ledger` · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
+**Scope**: `tantra-ledger` · **Umbrella**: root plan 0027 (which replaced 0021)
 
 ## 0. Executive Summary & Objective
 
@@ -21,7 +21,7 @@ This plan makes the aggregates own their invariants (Phase A/B), then introduces
 | [0019](../gaps/0019-event-log-and-snapshots.md) | No event log / snapshots; state not serializable | deployment | high |
 | [0020](../gaps/0020-tax-lot-classification-and-dates.md) | Lot product classification and IST dates | design-flaw | medium |
 | [0021](../gaps/0021-corporate-action-rounding.md) | Fractional-share handling in corporate actions | design-flaw | medium |
-| [0022](../gaps/0022-bounded-state-and-snapshots.md) | Unbounded maps, no eviction/rollover | design-flaw | medium |
+| [0022](../gaps/README.md#closed-gaps) | Unbounded maps, no eviction/rollover | design-flaw | medium |
 
 Plan-only items (no standalone gap doc):
 - **R1 — Duplicate models inside the facade crate** — `OrderRecord` vs `OrderEntry` (`crates/tantra-ledger/src/repository.rs:81-100` vs `crates/tantra-ledger-oms/src/lib.rs:253`), `JournalTransaction` vs `Transaction` (`repository.rs:125-175` vs `crates/tantra-ledger-journal/src/lib.rs:125`), `PositionRecord` (`repository.rs:105-120`, hardcodes `unrealized_pnl: Money::inr(0)` in `project`, `:229-250`); string-payload `DomainError` (`repository.rs:34-52`) and `AccountRecord.status: String` (`:112`); `InMemoryLedgerRepository::post_entry` (`:~410`) is a third balance implementation. The `tantra-ledger` crate should be a thin facade per the facade convention.

@@ -49,7 +49,7 @@ transaction must balance (`sum(debits) == sum(credits)`), enforced by
 
 ## `TaxCalculator` — statutory fees
 
-Two tracks coexist (see [`docs/gaps/0010-journal-golden-framework-legacy-fees.md`](../gaps/0010-journal-golden-framework-legacy-fees.md)):
+Two tracks coexist (see [`docs/gaps/0010-journal-golden-framework-legacy-fees.md`](../gaps/README.md#closed-gaps)):
 
 - **Legacy floor-rounded methods** (retained verbatim for the paise-denominated
   contract-note fixtures): `stt`, `GST`, `stamp_duty`, `sebi_turnover_charges`,
@@ -66,7 +66,7 @@ The single entry point `compute_charges(side, product, exchange, price,
 quantity, is_first_sell_of_day)` returns an itemized `TaxBreakdown`. Exchange
 selection maps `Exchange::Bse` to the BSE turnover rate and every other segment
 (NSE, NFO, MCX, CDS) to the NSE cash-segment rate — per-segment fee tables are
-a follow-on (see [`docs/gaps/0009-journal-per-segment-fee-tables.md`](../gaps/0009-journal-per-segment-fee-tables.md)).
+a follow-on (see [`docs/gaps/0009-journal-per-segment-fee-tables.md`](../gaps/README.md#closed-gaps)).
 
 ### `TaxBreakdown`
 

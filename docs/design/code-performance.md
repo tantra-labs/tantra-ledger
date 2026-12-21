@@ -89,6 +89,6 @@ all PnL, R-multiple, ratio, and edge-score figures are exact
 - `tantra-ledger-portfolio` — `MatchedLot` / `AccountState::match_lots` source
   of the closed-trade stream.
 - Open work is planned in
-  [`docs/plans/0004-performance-journal-edge-and-determinism.md`](../plans/0004-performance-journal-edge-and-determinism.md).
+  [`docs/plans/0004-performance-journal-edge-and-determinism.md`](../plans/README.md#implemented-plans).
 - Tests: `model_tests.rs` (10), `store_tests.rs` (10), `metrics_tests.rs` (12),
   `calendar_tests.rs` (6), `compare_tests.rs` (4).

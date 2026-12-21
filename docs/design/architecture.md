@@ -62,7 +62,7 @@ are siblings of the facade and are **not** re-exported through it.
 2. **Temporal determinism**: no `SystemTime::now()` / `Instant::now()` /
    `Utc::now()` in domain logic. Every entry point takes the time from the
    caller. (One known violation is tracked as
-   [`docs/gaps/0005-performance-metrics-clock-query.md`](../gaps/0005-performance-metrics-clock-query.md).)
+   [`docs/gaps/0005-performance-metrics-clock-query.md`](../gaps/README.md#closed-gaps).)
 3. **Zero floats**: `rust_decimal::Decimal` everywhere money/price/quantity/tax
    is computed; matrix inversion, risk-parity fixed point, and bound projection
    in `tantra-ledger-allocation` all run in exact `Decimal`.
