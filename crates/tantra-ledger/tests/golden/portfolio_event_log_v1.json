@@ -34,6 +34,10 @@
       "account_id": "a1",
       "lot": {
         "account_id": "a1",
+        "cost_basis": {
+          "amount": "25000",
+          "currency": "Inr"
+        },
         "created_at": "2023-11-14T22:13:20Z",
         "entry_date": "2026-01-02",
         "entry_price": "2500",
@@ -90,6 +94,10 @@
         "lots": [
           {
             "account_id": "a1",
+            "cost_basis": {
+              "amount": "25000",
+              "currency": "Inr"
+            },
             "created_at": "2023-11-14T22:13:20Z",
             "entry_date": "2026-01-02",
             "entry_price": "1250",

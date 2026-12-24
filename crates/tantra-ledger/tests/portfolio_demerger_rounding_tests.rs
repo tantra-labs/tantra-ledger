@@ -21,6 +21,11 @@ fn lot(qty: u64, price: &str) -> TaxLot {
         remaining_quantity: Quantity::from_u64(qty),
         entry_date: NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
         created_at: Utc.with_ymd_and_hms(2026, 1, 2, 9, 15, 0).unwrap(),
+        cost_basis: tantra_core::Money::notional(
+            Price::from_rupees(price).unwrap(),
+            Quantity::from_u64(qty),
+            tantra_core::Currency::Inr,
+        ),
     }
 }
 

@@ -404,6 +404,7 @@ impl Pricer<'_> {
                 price,
                 quantity: qty,
                 product: self.config.product,
+                commodity_class: None,
             })
             .map_err(|e| invalid(format!("fee estimation failed: {e}")))?
             .total()

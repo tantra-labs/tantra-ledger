@@ -113,6 +113,11 @@ fn test_position_repository_fifo_tax_lot_matching() {
         remaining_quantity: Quantity::from_u64(50),
         entry_date: NaiveDate::from_ymd_opt(2025, 1, 10).unwrap(),
         created_at: Utc.with_ymd_and_hms(2025, 1, 10, 9, 15, 0).unwrap(),
+        cost_basis: tantra_core::Money::notional(
+            Price::from_rupees("3000.00").unwrap(),
+            Quantity::from_u64(50),
+            tantra_core::Currency::Inr,
+        ),
     };
 
     // Lot 2: 50 shares @ ₹3,200 on 2025-06-15 (250 days before the fill → Short-Term)
@@ -126,6 +131,11 @@ fn test_position_repository_fifo_tax_lot_matching() {
         remaining_quantity: Quantity::from_u64(50),
         entry_date: NaiveDate::from_ymd_opt(2025, 6, 15).unwrap(),
         created_at: Utc.with_ymd_and_hms(2025, 6, 15, 9, 15, 0).unwrap(),
+        cost_basis: tantra_core::Money::notional(
+            Price::from_rupees("3200.00").unwrap(),
+            Quantity::from_u64(50),
+            tantra_core::Currency::Inr,
+        ),
     };
 
     assert!(repo.save_lot(&account, &lot_1).is_ok());

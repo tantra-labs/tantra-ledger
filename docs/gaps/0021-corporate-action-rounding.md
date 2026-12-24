@@ -10,6 +10,8 @@
 - `crates/tantra-ledger-portfolio/src/lib.rs:742-775` — demerger quantity = `lot.quantity * alloc_ratio` with no fractional-entitlement cash-in-lieu handling (Indian practice: fractions are aggregated and sold; proceeds are a cash event).
 - `match_lots` (`crates/tantra-ledger-portfolio/src/lib.rs:1071+`) does exact Decimal splitting at lot boundaries with no rounding of `entry_price * qty` per lot; per-lot costs can differ from the original basis by repeating-decimal dust, and lots carry `remaining_quantity` like `3.3333333333333333333333333333`.
 
+- Since schema v22 (core plan 0008 W2) lots carry `cost_basis`. Demerger parent and child recompute it from `entry_price * quantity` (not yet an exact split with `TaxLot::basis_of`), and `floor_lot_remainder` (whole-share flooring) rewrites `quantity` and `entry_price` without touching `cost_basis`, so the two disagree after flooring until cash-in-lieu is built.
+
 ## Why
 
 Positions with non-integral quantities leak into `Quantity` consumers that expect whole shares (e.g. the runtime `u64` casts in 0015 (closed, see README)), and basis dust accumulates in the journal when realized P&L is posted. Confidence is medium: the exchange rounding rule per action type must be confirmed with the corporate-action provider.

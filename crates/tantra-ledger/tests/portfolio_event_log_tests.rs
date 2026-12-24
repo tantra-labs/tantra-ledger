@@ -34,6 +34,11 @@ fn lot(id: &str, inst: InstrumentId, qty: u64, px: &str) -> TaxLot {
         remaining_quantity: Quantity::from_u64(qty),
         entry_date: date(2026, 1, 2),
         created_at: ts(0),
+        cost_basis: tantra_core::Money::notional(
+            Price::from_rupees(px).unwrap(),
+            Quantity::from_u64(qty),
+            tantra_core::Currency::Inr,
+        ),
     }
 }
 fn split() -> CorporateAction {

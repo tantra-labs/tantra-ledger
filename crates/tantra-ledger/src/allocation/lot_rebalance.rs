@@ -141,6 +141,7 @@ impl Fees<'_> {
                 price,
                 quantity: qty_of(qty)?,
                 product: FeeProduct::Delivery,
+                commodity_class: None,
             })
             .map_err(|e| invalid(format!("fee estimation failed: {e}")))?
             .total()

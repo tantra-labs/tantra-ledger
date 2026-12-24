@@ -50,6 +50,11 @@ fn make_lot(
         remaining_quantity: Quantity::from_u64(qty),
         entry_date,
         created_at: fixed_now(),
+        cost_basis: tantra_core::Money::notional(
+            Price::from_rupees(price).unwrap(),
+            Quantity::from_u64(qty),
+            tantra_core::Currency::Inr,
+        ),
     }
 }
 

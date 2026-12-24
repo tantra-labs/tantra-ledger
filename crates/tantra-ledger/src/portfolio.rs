@@ -904,21 +904,24 @@ pub fn adjust_lot_for_demerger(
     if new_quantity <= Decimal::ZERO {
         return None;
     }
+    let child_entry = Price::try_new(
+        (lot.entry_price.value() * cost_basis_allocation_pct / allocation_ratio).max(Decimal::ZERO),
+    )
+    .expect("non-negative price");
+    let child_quantity = Quantity::try_new(new_quantity).expect("non-negative quantity");
+    let currency = lot.cost_basis.currency();
     Some(TaxLot {
         lot_id: tantra_core::LotId::new(format!("{}:DM:{action_id}", lot.lot_id)),
         account_id: lot.account_id.clone(),
         instrument: new_instrument,
         side: lot.side,
-        entry_price: Price::try_new(
-            (lot.entry_price.value() * cost_basis_allocation_pct / allocation_ratio)
-                .max(Decimal::ZERO),
-        )
-        .expect("non-negative price"),
-        quantity: Quantity::try_new(new_quantity).expect("non-negative quantity"),
+        entry_price: child_entry,
+        quantity: child_quantity,
         remaining_quantity: Quantity::try_new(lot.remaining_quantity.value() * allocation_ratio)
             .expect("non-negative quantity"),
         entry_date: lot.entry_date,
         created_at: lot.created_at,
+        cost_basis: Money::notional(child_entry, child_quantity, currency),
     })
 }
 
@@ -971,6 +974,11 @@ pub fn adjust_lot_for_demerger_with_policy(
         );
         new_lot.quantity =
             Quantity::try_new(lot.quantity.value() * num / den).expect("non-negative quantity");
+        new_lot.cost_basis = Money::notional(
+            new_lot.entry_price,
+            new_lot.quantity,
+            new_lot.cost_basis.currency(),
+        );
         new_lot.remaining_quantity = Quantity::try_new(lot.remaining_quantity.value() * num / den)
             .expect("non-negative quantity");
     }
@@ -990,6 +998,8 @@ pub fn reduce_lot_for_demerger(lot: &mut TaxLot, cost_basis_allocation_pct: Deci
     let remaining_basis = lot.entry_price.value() * (Decimal::ONE - cost_basis_allocation_pct);
     lot.entry_price =
         Price::try_new(remaining_basis.max(Decimal::ZERO)).expect("non-negative price");
+    // Keep the lot's total basis consistent with entry_price * quantity.
+    lot.cost_basis = Money::notional(lot.entry_price, lot.quantity, lot.cost_basis.currency());
 }
 
 /// Apply a corporate action to a position when `pos.instrument` matches and
