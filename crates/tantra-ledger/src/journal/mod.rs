@@ -152,6 +152,7 @@ impl AccountCode {
     /// A fee charged as one total, whose split into the accounts above is not known.
     pub const EXPENSES_FEES_UNITEMIZED: &'static str = "Expenses:FeesUnitemized";
     pub const INCOME_REALIZED_PNL: &'static str = "Income:RealizedPnL";
+    pub const INCOME_DIVIDENDS: &'static str = "Income:Dividends";
 
     /// Holdings account for a product segment.
     #[must_use]
