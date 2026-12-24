@@ -21,7 +21,7 @@
 //! - proptest: random exit sequences never drive `AccountState` into negative
 //!   quantities or flip the position side.
 
-use chrono::{TimeZone, Utc};
+use chrono::{NaiveDate, TimeZone, Utc};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use tantra_core::{Exchange, InstrumentId};
@@ -55,7 +55,8 @@ fn test_fifo_booked_against_oldest_lot_before_bracket_anchor() {
             reliance(),
             PositionSide::Long,
             shares(400),
-            rupees("975"), // (100×900 + 300×1000) / 400 — exact Decimal
+            rupees("975"),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(), // (100×900 + 300×1000) / 400 — exact Decimal
         )],
     );
 
@@ -110,6 +111,7 @@ fn test_bracket_only_account_matches_naive_anchor_and_manual_loop() {
             PositionSide::Long,
             shares(300),
             rupees("1000"),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         )],
     );
     let helper_pnl = apply_bracket_exits(&mut via_helper, &reliance(), PositionSide::Long, &exits);
@@ -122,6 +124,7 @@ fn test_bracket_only_account_matches_naive_anchor_and_manual_loop() {
             PositionSide::Long,
             shares(300),
             rupees("1000"),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         )],
     );
     let mut manual_pnl = Money::inr(Decimal::ZERO);
@@ -160,6 +163,7 @@ fn test_exit_quantity_clamped_to_available_position_never_flips() {
             PositionSide::Long,
             shares(200),
             rupees("1000"),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         )],
     );
 
@@ -220,8 +224,7 @@ proptest! {
                     reliance(),
                     PositionSide::Long,
                     shares(position_qty),
-                    rupees("1000"),
-                )]
+                    rupees("1000"), NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())]
             },
         );
         let exit_tuples: Vec<(Price, Quantity)> = exits

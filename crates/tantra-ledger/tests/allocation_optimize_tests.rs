@@ -1,6 +1,6 @@
 //! Golden-vector and error-path tests for `tantra-ledger-allocation`.
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use tantra_core::{Currency, Exchange, InstrumentId, Money, Price, Quantity};
@@ -742,12 +742,14 @@ fn from_portfolio_computes_current_weights_and_optimizes() {
                 PositionSide::Long,
                 Quantity::from_u64(100),
                 Price::from_rupees("10").unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
             ),
             HeldPosition::new(
                 instr_b.clone(),
                 PositionSide::Long,
                 Quantity::from_u64(30),
                 Price::from_rupees("10").unwrap(),
+                NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
             ),
         ],
     );

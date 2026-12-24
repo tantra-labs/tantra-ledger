@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
-use tantra_core::{Currency, Exchange, InstrumentId, Money};
+use tantra_core::{AccountId, Currency, Exchange, InstrumentId, Money, TaxLot};
 use tantra_ledger::portfolio::{
     AccountState, CapitalGainType, ClearingCalendar, CorporateAction, DematHoldings, Fill,
     HeldPosition, Marks, OrderSide, PortfolioState, PositionSide, Price, Product, Quantity,
@@ -42,6 +42,7 @@ fn test_fill_reduces_long() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
     let mut state = single_account_state("acct1", acc);
@@ -74,6 +75,7 @@ fn test_fill_full_close_long() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
     let mut state = single_account_state("acct1", acc);
@@ -107,6 +109,7 @@ fn test_entry_date_tracking() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     // There is no clock in the library: `HeldPosition::new` stamps the
     // deterministic 2026-01-01 epoch date, which callers replace via
@@ -150,8 +153,8 @@ fn test_compute_capital_gains_short_term() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("1500").unwrap(),
-    )
-    .with_entry_date(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+    );
     let sale_date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
     let (pnl, gain_type) =
         compute_capital_gains(&pos, 5, Price::from_rupees("2000").unwrap(), sale_date);
@@ -171,6 +174,7 @@ fn test_tax_summary_from_fills() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("1500").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
 
@@ -218,6 +222,7 @@ fn test_adjust_for_split() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
 
     // 1:2 split - 1 share becomes 2 shares, price halves
@@ -237,6 +242,7 @@ fn test_adjust_for_bonus() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
 
     // 1:1 bonus - 1 free share for every 1 held (100% bonus)
@@ -256,6 +262,7 @@ fn test_record_dividend() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(100)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
 
     // Dividend of ₹5 per share
@@ -276,6 +283,7 @@ fn test_corporate_action_split_before_fill() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
 
@@ -330,6 +338,7 @@ fn test_corporate_action_bonus_before_fill() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
 
@@ -384,6 +393,7 @@ fn test_corporate_action_dividend() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(100)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
 
@@ -440,6 +450,7 @@ fn test_corporate_action_after_fill_not_applied() {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(10)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
 
@@ -733,6 +744,7 @@ fn test_value_snapshot_is_deterministic_and_real() {
         PositionSide::Long,
         Quantity::from_u64(10),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     ));
     let state = single_account_state("acct1", acc);
 
@@ -752,4 +764,70 @@ fn test_value_snapshot_is_deterministic_and_real() {
     let again = value(&state, &marks);
     assert_eq!(again.totals.amount(), snap.totals.amount());
     assert_eq!(again.unrealized_pnl.amount(), snap.unrealized_pnl.amount());
+}
+
+#[test]
+fn test_held_position_new_keeps_entry_date() {
+    let d = NaiveDate::from_ymd_opt(2025, 11, 7).unwrap();
+    let pos = HeldPosition::new(
+        reliance(),
+        PositionSide::Long,
+        Quantity::from_u64(10),
+        Price::from_rupees("2000").unwrap(),
+        d,
+    );
+    assert_eq!(pos.entry_date, d);
+}
+
+fn dated_lot(id: &str, date: NaiveDate) -> TaxLot {
+    let price = Price::from_rupees("1000").unwrap();
+    TaxLot {
+        lot_id: id.into(),
+        account_id: AccountId::new("acct1"),
+        instrument: reliance(),
+        side: PositionSide::Long,
+        entry_price: price,
+        quantity: Quantity::from_u64(10),
+        remaining_quantity: Quantity::from_u64(10),
+        entry_date: date,
+        created_at: fixed_timestamp(),
+        cost_basis: Money::notional(price, Quantity::from_u64(10), Currency::Inr),
+    }
+}
+
+#[test]
+fn test_rebuild_positions_from_lots_uses_earliest_lot_entry_date() {
+    let early = NaiveDate::from_ymd_opt(2025, 12, 1).unwrap();
+    let late = NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+    let mut acc = AccountState::new(Currency::Inr, vec![]);
+    acc.lots.push(dated_lot("L1", late));
+    acc.lots.push(dated_lot("L2", early));
+    let split = CorporateAction::Split {
+        instrument: reliance(),
+        ratio_numerator: 2,
+        ratio_denominator: 1,
+        ex_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+    };
+    acc.apply_corporate_actions_to_lots(&[split], NaiveDate::from_ymd_opt(2026, 4, 1).unwrap());
+    assert_eq!(acc.positions.len(), 1);
+    assert_eq!(acc.positions[0].entry_date, early);
+}
+
+#[test]
+fn test_position_fill_entry_date_uses_ist_calendar_day() {
+    // 2026-03-02T20:00:00Z is 2026-03-03 01:30 IST.
+    let ts = Utc.with_ymd_and_hms(2026, 3, 2, 20, 0, 0).unwrap();
+    let mut acc = AccountState::new(Currency::Inr, vec![]);
+    acc.apply_position_fill(
+        &reliance(),
+        OrderSide::Buy,
+        Quantity::from_u64(5),
+        Price::from_rupees("2000").unwrap(),
+        ts,
+    )
+    .unwrap();
+    assert_eq!(
+        acc.positions[0].entry_date,
+        NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()
+    );
 }

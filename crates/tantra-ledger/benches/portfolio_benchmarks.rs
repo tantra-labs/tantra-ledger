@@ -31,6 +31,7 @@ fn fifo_taxlot_fill_match(bencher: Bencher) {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(100)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     portfolio
         .accounts
@@ -67,6 +68,7 @@ fn capital_gains_computation(bencher: Bencher) {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(100)).unwrap(),
         Price::from_rupees("1500").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
 
     let sale_date = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
@@ -93,6 +95,7 @@ fn portfolio_mtm_valuation_10_positions(bencher: Bencher) {
             PositionSide::Long,
             Quantity::try_new(Decimal::from(100)).unwrap(),
             Price::from_rupees("2000").unwrap(),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         );
         account.positions.push(pos);
         marks.marks.insert(id, Price::from_rupees("2015").unwrap());
@@ -135,6 +138,7 @@ fn portfolio_mtm_valuation_100_positions(bencher: Bencher) {
             PositionSide::Long,
             Quantity::try_new(Decimal::from(100)).unwrap(),
             Price::from_rupees("2000").unwrap(),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         );
         account.positions.push(pos);
         marks.marks.insert(id, Price::from_rupees("2015").unwrap());
@@ -175,6 +179,7 @@ fn tax_summary_generation(bencher: Bencher) {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(100)).unwrap(),
         Price::from_rupees("1500").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     account.positions.push(pos);
     portfolio.accounts.insert("bench".to_string(), account);
@@ -207,6 +212,7 @@ fn corporate_action_application(bencher: Bencher) {
         PositionSide::Long,
         Quantity::try_new(Decimal::from(100)).unwrap(),
         Price::from_rupees("2000").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
 
     bencher.bench(|| {

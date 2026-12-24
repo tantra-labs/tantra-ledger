@@ -182,15 +182,15 @@ fn test_idempotent_account_helper_filters_instrument_and_ex_date() {
                 PositionSide::Long,
                 Quantity::from_u64(10),
                 Price::from_rupees("2000").unwrap(),
-            )
-            .with_entry_date(NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()),
+                NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+            ),
             HeldPosition::new(
                 tcs(),
                 PositionSide::Long,
                 Quantity::from_u64(20),
                 Price::from_rupees("3500").unwrap(),
-            )
-            .with_entry_date(NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()),
+                NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+            ),
         ],
     );
 

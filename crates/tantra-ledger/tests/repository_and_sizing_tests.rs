@@ -258,6 +258,7 @@ fn test_evaluate_risk_budget_and_sizing_integration() {
         PositionSide::Long,
         Quantity::from_u64(100),
         Price::from_rupees("1500.00").unwrap(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
     acc.positions.push(pos);
 

@@ -6,7 +6,7 @@
 //! account reproduces the bracket's own audit realized P&L exactly (FIFO ==
 //! anchor when the bracket lot is the only lot in the account).
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use tantra_core::{
     Exchange, FillReport, InstrumentId, OrderRequest, OrderSide, OrderType, Price, Quantity,
@@ -84,6 +84,7 @@ fn account_pos(side: PositionSide, qty: u64, price: &str) -> AccountState {
             side,
             Quantity::from_u64(qty),
             Price::from_rupees(price).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         )],
     )
 }

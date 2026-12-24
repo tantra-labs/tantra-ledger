@@ -458,10 +458,6 @@ pub struct HeldPosition {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Deterministic epoch date (the library has no clock, so callers that know
-/// the real entry date must override via [`HeldPosition::with_entry_date`]).
-const DEFAULT_ENTRY_DATE: &str = "2026-01-01";
-
 pub use tantra_core::{MatchedLot, TaxLot};
 
 /// Seconds east of UTC for Indian Standard Time (UTC+05:30).
@@ -502,6 +498,7 @@ impl HeldPosition {
         side: PositionSide,
         qty: Quantity,
         price: Price,
+        entry_date: NaiveDate,
     ) -> Self {
         Self {
             instrument: instrument_id,
@@ -509,14 +506,13 @@ impl HeldPosition {
             quantity: qty,
             entry_price: price,
             entry_lot_ids: vec![],
-            entry_date: NaiveDate::parse_from_str(DEFAULT_ENTRY_DATE, "%Y-%m-%d")
-                .expect("valid constant date"),
+            entry_date,
             realized_pnl: Money::inr(Decimal::ZERO),
             updated_at: DateTime::<Utc>::UNIX_EPOCH,
         }
     }
 
-    /// Override the deterministic epoch entry date with the caller-known date.
+    /// Replace the entry date supplied at construction.
     pub fn with_entry_date(mut self, entry_date: NaiveDate) -> Self {
         self.entry_date = entry_date;
         self
@@ -1428,10 +1424,14 @@ impl AccountState {
                 p.updated_at = timestamp;
             }
             None => {
-                let mut p =
-                    HeldPosition::new(instrument.clone(), plan.side, plan.quantity, plan.entry)
-                        .with_entry_date(timestamp.date_naive())
-                        .with_updated_at(timestamp);
+                let mut p = HeldPosition::new(
+                    instrument.clone(),
+                    plan.side,
+                    plan.quantity,
+                    plan.entry,
+                    timestamp.with_timezone(&ist_offset()).date_naive(),
+                )
+                .with_updated_at(timestamp);
                 p.realized_pnl = Money::new(plan.pnl, currency);
                 self.positions.push(p);
             }
@@ -1460,9 +1460,14 @@ impl AccountState {
             }
             None => {
                 self.positions.push(
-                    HeldPosition::new(instrument, lot.side, lot.quantity, lot.entry_price)
-                        .with_entry_date(lot.entry_date)
-                        .with_updated_at(lot.created_at),
+                    HeldPosition::new(
+                        instrument,
+                        lot.side,
+                        lot.quantity,
+                        lot.entry_price,
+                        lot.entry_date,
+                    )
+                    .with_updated_at(lot.created_at),
                 );
             }
         }
@@ -1581,14 +1586,22 @@ impl AccountState {
     /// created; positions whose instrument has no lots are left as-is
     /// (realized PnL, entry dates and update stamps are preserved).
     fn rebuild_positions_from_lots(&mut self) {
-        let mut grouped: BTreeMap<InstrumentId, (Option<PositionSide>, Decimal, Decimal)> =
-            BTreeMap::new();
+        let mut grouped: BTreeMap<
+            InstrumentId,
+            (Option<PositionSide>, Decimal, Decimal, NaiveDate),
+        > = BTreeMap::new();
         for lot in &self.lots {
             let remaining = lot.remaining_quantity.value().max(Decimal::ZERO);
-            let entry = grouped.entry(lot.instrument.clone()).or_default();
+            let entry = grouped.entry(lot.instrument.clone()).or_insert((
+                None,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                lot.entry_date,
+            ));
             entry.1 += remaining;
             entry.2 += remaining * lot.entry_price.value();
             entry.0 = Some(lot.side);
+            entry.3 = entry.3.min(lot.entry_date);
         }
         let latest_stamp = self
             .lots
@@ -1596,7 +1609,7 @@ impl AccountState {
             .map(|lot| lot.created_at)
             .max()
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
-        for (instrument, (side, total_qty, weighted_basis)) in grouped {
+        for (instrument, (side, total_qty, weighted_basis, earliest_date)) in grouped {
             let entry_price = if total_qty > Decimal::ZERO {
                 Price::try_new(weighted_basis / total_qty).expect("non-negative price")
             } else {
@@ -1616,6 +1629,7 @@ impl AccountState {
                         side.unwrap_or(PositionSide::Long),
                         Quantity::try_new(total_qty).expect("non-negative quantity"),
                         entry_price,
+                        earliest_date,
                     )
                     .with_updated_at(latest_stamp),
                 );
@@ -1902,8 +1916,15 @@ pub fn init_position(
     side: PositionSide,
     qty: u64,
     price: Price,
+    entry_date: NaiveDate,
 ) -> HeldPosition {
-    HeldPosition::new(instrument_id, side, Quantity::from_u64(qty), price)
+    HeldPosition::new(
+        instrument_id,
+        side,
+        Quantity::from_u64(qty),
+        price,
+        entry_date,
+    )
 }
 
 /// A trade execution record with trade and settlement dates.
@@ -2037,6 +2058,7 @@ pub fn settle_trades(
                             PositionSide::Long,
                             Quantity::from_u64(trade.quantity),
                             trade.price,
+                            trade.trade_date,
                         ));
                     }
                 }
