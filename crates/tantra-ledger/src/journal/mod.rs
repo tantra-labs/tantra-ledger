@@ -137,6 +137,9 @@ impl AccountCode {
     pub const HOLDINGS_EQUITY_INTRADAY: &'static str = "Assets:Holdings:EquityIntraday";
     pub const HOLDINGS_OPTIONS: &'static str = "Assets:Holdings:Options";
     pub const HOLDINGS_FUTURES: &'static str = "Assets:Holdings:Futures";
+    /// F&O carry-forward holdings (product `Normal`); futures vs options is not
+    /// distinguishable from the product alone.
+    pub const HOLDINGS_CARRYFORWARD: &'static str = "Assets:Holdings:Carryforward";
     pub const LIABILITIES_MARGIN_PAYABLE: &'static str = "Liabilities:MarginPayable";
     pub const OPENING_CAPITAL: &'static str = "Equity:OpeningCapital";
     pub const EXPENSES_BROKERAGE: &'static str = "Expenses:Brokerage";
@@ -158,6 +161,19 @@ impl AccountCode {
             ProductType::Intraday => Self::HOLDINGS_EQUITY_INTRADAY,
             ProductType::Options => Self::HOLDINGS_OPTIONS,
             ProductType::Futures => Self::HOLDINGS_FUTURES,
+        })
+    }
+
+    /// Holdings account for an order/fill product (core plan 0009).
+    #[must_use]
+    pub fn holdings_for_product(product: tantra_core::Product) -> Self {
+        use tantra_core::Product;
+        Self::new(match product {
+            Product::Delivery | Product::Mtf => Self::HOLDINGS_EQUITY_DELIVERY,
+            Product::Intraday | Product::CoverOrder | Product::BracketOrder => {
+                Self::HOLDINGS_EQUITY_INTRADAY
+            }
+            Product::Normal => Self::HOLDINGS_CARRYFORWARD,
         })
     }
 
@@ -679,7 +695,8 @@ impl DoubleEntryLedger {
         ]
         .into_iter()
         .map(|p| self.net_debit_balance(&AccountCode::holdings_for(p)))
-        .sum()
+        .sum::<Decimal>()
+            + self.net_debit_balance(&AccountCode::new(AccountCode::HOLDINGS_CARRYFORWARD))
     }
 
     /// Opening equity / capital deposited.
