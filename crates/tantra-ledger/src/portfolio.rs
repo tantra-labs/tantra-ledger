@@ -921,8 +921,9 @@ fn demerger_allocated_basis(lot: &TaxLot, pct: Decimal) -> Money {
 /// `lot.quantity * ratio`, remaining quantity `lot.remaining * ratio`, and
 /// entry price `lot.entry_price * cost_basis_allocation_pct / ratio`. The
 /// child `cost_basis` is exactly `lot.cost_basis * pct` rounded half-even to
-/// the minor unit (gap 0021). The original lot's entry price is *not* modified here — the caller reduces it
-/// to `entry_price * (1 - pct)` via [`reduce_lot_for_demerger`].
+/// the minor unit (gap 0021). The original lot's entry price is *not* modified
+/// here — the caller reduces it to `entry_price * (1 - pct)` via
+/// [`reduce_lot_for_demerger`].
 pub fn adjust_lot_for_demerger(
     lot: &TaxLot,
     new_instrument: InstrumentId,
