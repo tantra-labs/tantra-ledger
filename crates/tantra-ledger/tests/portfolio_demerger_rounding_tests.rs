@@ -7,7 +7,7 @@ use std::str::FromStr;
 use tantra_core::{AccountId, Exchange, InstrumentId, Money, PositionSide, Price, Quantity};
 use tantra_ledger::portfolio::{
     ActionId, CorporateAction, CorporateActionRounding, TaxLot, adjust_lot_for_demerger,
-    adjust_lot_for_demerger_with_policy,
+    adjust_lot_for_demerger_with_policy, reduce_lot_for_demerger,
 };
 
 fn lot(qty: u64, price: &str) -> TaxLot {
@@ -164,5 +164,65 @@ proptest! {
         let exact_basis = exact_lot.remaining_quantity.value() * exact_lot.entry_price.value();
         let eps = Decimal::from_str("0.0000000001").unwrap();
         prop_assert!((kept_basis + fb - exact_basis).abs() < eps);
+    }
+}
+
+fn dec(s: &str) -> Decimal {
+    Decimal::from_str(s).unwrap()
+}
+
+#[test]
+fn exact_basis_golden_10_shares_1_for_3_pct_0_3333() {
+    // Gap 0021: 1000.00 * 0.3333 = 333.30 child; parent keeps 666.70.
+    let mut parent = lot(10, "100");
+    let child_lot = adjust_lot_for_demerger(&parent, child(), 1, 3, dec("0.3333"), &aid()).unwrap();
+    reduce_lot_for_demerger(&mut parent, dec("0.3333"));
+    assert_eq!(child_lot.cost_basis, Money::inr(dec("333.30")));
+    assert_eq!(parent.cost_basis, Money::inr(dec("666.70")));
+}
+
+proptest! {
+    #[test]
+    fn demerger_child_plus_parent_basis_is_exact(
+        qty in 1u64..100_000,
+        price in 1u64..1_000_000,
+        num in 1u64..20,
+        den in 1u64..20,
+        pct_bp in 0u32..=10_000,
+    ) {
+        let pct = Decimal::new(i64::from(pct_bp), 4);
+        let mut parent = lot(qty, &price.to_string());
+        let original = parent.cost_basis;
+        let c = adjust_lot_for_demerger(&parent, child(), num, den, pct, &aid());
+        reduce_lot_for_demerger(&mut parent, pct);
+        if let Some(c) = c {
+            prop_assert_eq!(
+                c.cost_basis.checked_add(parent.cost_basis).unwrap(),
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn demerger_floor_child_plus_cash_basis_is_exact(
+        qty in 1u64..100_000,
+        price in 1u64..1_000_000,
+        num in 1u64..20,
+        den in 1u64..20,
+        pct_bp in 0u32..=10_000,
+    ) {
+        let pct = Decimal::new(i64::from(pct_bp), 4);
+        let parent = lot(qty, &price.to_string());
+        let allocated = adjust_lot_for_demerger(&parent, child(), num, den, pct, &aid())
+            .map(|l| l.cost_basis);
+        let out = adjust_lot_for_demerger_with_policy(
+            &parent, child(), num, den, pct, &aid(),
+            CorporateActionRounding::FloorWholeShares,
+        );
+        if let Some(allocated) = allocated {
+            let kept = out.lot.map(|l| l.cost_basis).unwrap_or(Money::inr(Decimal::ZERO));
+            let cash = out.cash_in_lieu.map(|c| c.basis).unwrap_or(Money::inr(Decimal::ZERO));
+            prop_assert_eq!(kept.checked_add(cash).unwrap(), allocated);
+        }
     }
 }

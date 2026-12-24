@@ -830,29 +830,50 @@ pub struct CashInLieu {
     pub basis: Money,
 }
 
+/// Floor a lot to whole shares with exact cost basis (gap 0021).
+///
+/// With `old` the lot before flooring, the retained `cost_basis` is
+/// `old.basis_of(floor(quantity))` and the cash-in-lieu `basis` is
+/// `old.basis_of(remaining) - old.basis_of(floor(remaining))`, both in the
+/// lot's currency. For an unmatched lot (`remaining == quantity`) retained
+/// basis plus cash basis equals the old `cost_basis` exactly; for a partially
+/// matched lot the new remaining basis plus cash basis is within one minor
+/// unit of the old remaining basis.
 fn floor_lot_remainder(lot: &mut TaxLot, policy: CorporateActionRounding) -> Option<CashInLieu> {
     if policy == CorporateActionRounding::Exact {
         return None;
     }
-    let exact_remaining = lot.remaining_quantity.value();
-    let exact_price = lot.entry_price.value();
+    let old = lot.clone();
+    let exact_remaining = old.remaining_quantity.value();
     let floored = exact_remaining.floor();
     let fraction = exact_remaining - floored;
-    lot.quantity = Quantity::try_new(lot.quantity.value().floor()).expect("non-negative quantity");
+    let floored_quantity = old.quantity.value().floor();
+    lot.quantity = Quantity::try_new(floored_quantity).expect("non-negative quantity");
+    if let Ok(basis) = old.basis_of(lot.quantity) {
+        lot.cost_basis = basis;
+    }
     if fraction.is_zero() {
         return None;
     }
-    let fraction_basis = fraction * exact_price;
-    let retained_basis = exact_remaining * exact_price - fraction_basis;
-    lot.remaining_quantity = Quantity::try_new(floored).expect("non-negative quantity");
-    if !floored.is_zero() {
-        lot.entry_price = Price::try_new(retained_basis / floored).expect("non-negative price");
+    let currency = old.cost_basis.currency();
+    let floored_qty = Quantity::try_new(floored).expect("non-negative quantity");
+    let cash_basis = old
+        .basis_of(old.remaining_quantity)
+        .and_then(|all| {
+            old.basis_of(floored_qty)
+                .and_then(|kept| all.checked_sub(kept))
+        })
+        .unwrap_or_else(|_| Money::zero(currency));
+    lot.remaining_quantity = floored_qty;
+    if !floored_quantity.is_zero() {
+        lot.entry_price =
+            Price::try_new(lot.cost_basis.amount() / floored_quantity).unwrap_or(old.entry_price);
     }
     Some(CashInLieu {
         lot_id: lot.lot_id.clone(),
         instrument: lot.instrument.clone(),
         fractional_quantity: Quantity::try_new(fraction).expect("non-negative quantity"),
-        basis: Money::inr(fraction_basis),
+        basis: cash_basis,
     })
 }
 
@@ -878,6 +899,20 @@ pub fn adjust_lot_for_bonus_with_policy(
     floor_lot_remainder(lot, policy)
 }
 
+/// Basis allocated to the demerged child: `cost_basis * pct` (pct clamped to
+/// `[0, 1]`), rounded half-even to the currency minor unit. Shared by child and
+/// parent so the two always sum to the original basis exactly (gap 0021).
+fn demerger_allocated_basis(lot: &TaxLot, pct: Decimal) -> Money {
+    let pct = pct.clamp(Decimal::ZERO, Decimal::ONE);
+    let amount = lot
+        .cost_basis
+        .amount()
+        .checked_mul(pct)
+        .unwrap_or(lot.cost_basis.amount());
+    Money::new(amount, lot.cost_basis.currency())
+        .quantize(rust_decimal::RoundingStrategy::MidpointNearestEven)
+}
+
 /// Allocate a new demerged [`TaxLot`] out of an existing lot with a
 /// collision-free `{lot_id}:DM:{action_id}` identifier.
 ///
@@ -885,7 +920,8 @@ pub fn adjust_lot_for_bonus_with_policy(
 /// held share, a new lot is created for `new_instrument` whose quantity is
 /// `lot.quantity * ratio`, remaining quantity `lot.remaining * ratio`, and
 /// entry price `lot.entry_price * cost_basis_allocation_pct / ratio`. The
-/// original lot's entry price is *not* modified here — the caller reduces it
+/// child `cost_basis` is exactly `lot.cost_basis * pct` rounded half-even to
+/// the minor unit (gap 0021). The original lot's entry price is *not* modified here — the caller reduces it
 /// to `entry_price * (1 - pct)` via [`reduce_lot_for_demerger`].
 pub fn adjust_lot_for_demerger(
     lot: &TaxLot,
@@ -909,7 +945,6 @@ pub fn adjust_lot_for_demerger(
     )
     .expect("non-negative price");
     let child_quantity = Quantity::try_new(new_quantity).expect("non-negative quantity");
-    let currency = lot.cost_basis.currency();
     Some(TaxLot {
         lot_id: tantra_core::LotId::new(format!("{}:DM:{action_id}", lot.lot_id)),
         account_id: lot.account_id.clone(),
@@ -921,7 +956,7 @@ pub fn adjust_lot_for_demerger(
             .expect("non-negative quantity"),
         entry_date: lot.entry_date,
         created_at: lot.created_at,
-        cost_basis: Money::notional(child_entry, child_quantity, currency),
+        cost_basis: demerger_allocated_basis(lot, cost_basis_allocation_pct),
     })
 }
 
@@ -974,11 +1009,6 @@ pub fn adjust_lot_for_demerger_with_policy(
         );
         new_lot.quantity =
             Quantity::try_new(lot.quantity.value() * num / den).expect("non-negative quantity");
-        new_lot.cost_basis = Money::notional(
-            new_lot.entry_price,
-            new_lot.quantity,
-            new_lot.cost_basis.currency(),
-        );
         new_lot.remaining_quantity = Quantity::try_new(lot.remaining_quantity.value() * num / den)
             .expect("non-negative quantity");
     }
@@ -998,8 +1028,12 @@ pub fn reduce_lot_for_demerger(lot: &mut TaxLot, cost_basis_allocation_pct: Deci
     let remaining_basis = lot.entry_price.value() * (Decimal::ONE - cost_basis_allocation_pct);
     lot.entry_price =
         Price::try_new(remaining_basis.max(Decimal::ZERO)).expect("non-negative price");
-    // Keep the lot's total basis consistent with entry_price * quantity.
-    lot.cost_basis = Money::notional(lot.entry_price, lot.quantity, lot.cost_basis.currency());
+    // Gap 0021: parent basis is the exact complement of the child's
+    // allocation, so parent + child == original basis with no rounding drift.
+    let allocated = demerger_allocated_basis(lot, cost_basis_allocation_pct);
+    if let Ok(rest) = lot.cost_basis.checked_sub(allocated) {
+        lot.cost_basis = rest;
+    }
 }
 
 /// Apply a corporate action to a position when `pos.instrument` matches and

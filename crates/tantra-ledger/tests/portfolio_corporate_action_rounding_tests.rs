@@ -121,3 +121,56 @@ proptest! {
         prop_assert!(rel < eps(), "rel err {rel}");
     }
 }
+
+#[test]
+fn exact_basis_golden_bonus_1_for_3_floor() {
+    // Gap 0021: 10 @ 100 bonus 1:3 -> 13.333.. shares; floor to 13 + 1/3 cash.
+    let mut l = lot(10, "100");
+    let cash =
+        adjust_lot_for_bonus_with_policy(&mut l, 1, 3, CorporateActionRounding::FloorWholeShares)
+            .unwrap();
+    assert_eq!(l.quantity.value(), Decimal::from(13));
+    assert_eq!(l.remaining_quantity.value(), Decimal::from(13));
+    let third = Decimal::from(1) / Decimal::from(3);
+    assert!((cash.fractional_quantity.value() - third).abs() < Decimal::new(1, 20));
+    assert_eq!(
+        l.cost_basis.checked_add(cash.basis).unwrap(),
+        tantra_core::Money::inr(Decimal::from(1000))
+    );
+}
+
+#[test]
+fn partially_matched_floor_basis_within_one_minor_unit() {
+    let mut l = lot(10, "100");
+    l.remaining_quantity = Quantity::from_u64(7);
+    let old_remaining = l.basis_of(l.remaining_quantity).unwrap();
+    let cash =
+        adjust_lot_for_bonus_with_policy(&mut l, 1, 3, CorporateActionRounding::FloorWholeShares)
+            .unwrap();
+    let new_remaining = l.basis_of(l.remaining_quantity).unwrap();
+    let total = new_remaining.checked_add(cash.basis).unwrap();
+    assert!((total.amount() - old_remaining.amount()).abs() <= Decimal::new(1, 2));
+}
+
+proptest! {
+    #[test]
+    fn unmatched_floor_retained_plus_cash_is_exact(
+        qty in 1u64..100_000,
+        price in 1u64..1_000_000,
+        num in 1u64..20,
+        den in 1u64..20,
+        bonus in any::<bool>(),
+    ) {
+        let mut l = lot(qty, &price.to_string());
+        let original = l.cost_basis;
+        let cash = if bonus {
+            adjust_lot_for_bonus_with_policy(&mut l, num, den, CorporateActionRounding::FloorWholeShares)
+        } else {
+            adjust_lot_for_split_with_policy(&mut l, num, den, CorporateActionRounding::FloorWholeShares)
+        };
+        let cash_basis = cash
+            .map(|c| c.basis)
+            .unwrap_or(tantra_core::Money::zero(tantra_core::Currency::Inr));
+        prop_assert_eq!(l.cost_basis.checked_add(cash_basis).unwrap(), original);
+    }
+}
