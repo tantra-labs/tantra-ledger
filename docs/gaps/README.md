@@ -14,7 +14,6 @@ the remaining future work is enumerated below.
 
 | # | Title | Severity | Status | Plan |
 |---|---|---|---|---|
-| [0018](0018-journal-invariants-and-chart-of-accounts.md) | Journal: bare `Decimal` leg storage and duplicate `JournalTransaction` type | medium | open (state encapsulated; (b), (d) remain) | [0006](../plans/0006-design-review-2026-11.md) |
 | [0019](0019-event-log-and-snapshots.md) | No event log / snapshots; aggregates not serializable | high | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0027](0027-full-pool-rebalance-and-unaffordable-pruning.md) | Discrete full-pool sells-before-buys equal-weight rebalancer, `--ignore-unaffordable` first-SIP pruning, partial-listing tolerance, and greedy residual sweep missing alongside buy-only `cashflow_mpo` | medium | open | consumers: `tantra-runtime` 0056, `tantra-ui` 0015, `tantra-ui-web` 0093 |
@@ -24,6 +23,7 @@ the remaining future work is enumerated below.
 
 | # | Title | Closed In |
 |---|---|---|
+| 0018 | Journal: bare `Decimal` legs with no currency, duplicate `JournalTransaction` type | Closed 2026-12-25 (root plan 0027 step 12): slices A–E earlier (private state, `DuplicateEntry`, `AccountKind`, product holdings accounts, short booking); (b) `Transaction` records its currency (serde default INR), `DoubleEntryLedger` has one and refuses others (`8091ec3`); (d) `JournalTransaction`/`PostingEntry` removed, `LedgerRepository::post_entry(&Transaction)` (`8091ec3`). Runtime migrated in `tantra-runtime` `03110e8`. Tests `journal_money_legs_tests`, `repository_and_sizing_tests`. |
 | 0026 | Cash-flow MPO inputs and plan have no serde contract | Closed 2026-12-21: serde and `CalendarSpec` in `1ea985d`; Python binding `multi_period_cashflow_optimize` in `tantra-ffi` `c2d2f99`. `JsonSchema` was left out; nothing needs it yet. |
 | 0025 | `concentration` rejects short positions | Closed 2026-12-21: signed API landed (`compute_signed_concentration_snapshot`, `apply_trades_signed`, `compute_signed_impact_delta`). The runtime still refuses shorts: `tantra-runtime` gap 0061. |
 | 0021 | Fractional-share handling in split/bonus/demerger unspecified | Closed 2026-12-24: exact `TaxLot.cost_basis` through demerger allocation and whole-share flooring (c19ae7e); runtime consumer (demerger caller, cash-in-lieu price): `tantra-runtime` gap 0058. |
