@@ -18,7 +18,7 @@ This plan makes the aggregates own their invariants (Phase A/B), then introduces
 | [0016 (closed)](../gaps/README.md#closed-gaps) | OMS lifecycle runtime-checked only | design-flaw | high |
 | 0017 | No exec-id dedupe on fills | design-flaw | high — **closed 2026-12-02** (`8e7c7c9`) |
 | 0018 (closed 2026-12-25, see [index](../gaps/README.md#closed-gaps)) | Journal invariants and chart of accounts | design-flaw | high |
-| [0019](../gaps/0019-event-log-and-snapshots.md) | No event log / snapshots; state not serializable | deployment | high |
+| 0019 (closed 2026-12-25, see [index](../gaps/README.md#closed-gaps)) | No event log / snapshots; state not serializable | deployment | high |
 | [0020](../gaps/0020-tax-lot-classification-and-dates.md) | Lot product classification and IST dates | design-flaw | medium |
 | [0021](../gaps/0021-corporate-action-rounding.md) | Fractional-share handling in corporate actions | design-flaw | medium |
 | [0022](../gaps/README.md#closed-gaps) | Unbounded maps, no eviction/rollover | design-flaw | medium |
