@@ -175,9 +175,20 @@ pub struct ClosedTrade {
     /// caller from fill timestamps when available).
     pub duration_ms: Option<u64>,
     pub annotation: TradeAnnotation,
+    /// Journal account the trade was booked to; `None` for trades stored before accounts were
+    /// recorded: read as the owner's paper account (runtime gap 0058).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<JournalAccountId>,
 }
 
 impl ClosedTrade {
+    /// This trade booked to a journal account.
+    #[must_use]
+    pub fn with_account(mut self, account: JournalAccountId) -> Self {
+        self.account_id = Some(account);
+        self
+    }
+
     /// Build a closed trade from a portfolio `MatchedLot` plus a user
     /// annotation and the closing leg's exit date. Quantity, entry price and
     /// exit price are taken from the matched lot itself.
@@ -202,6 +213,7 @@ impl ClosedTrade {
             exit_date,
             duration_ms: None,
             annotation,
+            account_id: None,
         }
     }
 
