@@ -1586,22 +1586,33 @@ impl AccountState {
     /// created; positions whose instrument has no lots are left as-is
     /// (realized PnL, entry dates and update stamps are preserved).
     fn rebuild_positions_from_lots(&mut self) {
-        let mut grouped: BTreeMap<
-            InstrumentId,
-            (Option<PositionSide>, Decimal, Decimal, NaiveDate),
-        > = BTreeMap::new();
+        // Per instrument: side, open quantity, weighted basis, earliest entry
+        // date of a lot still open, earliest entry date of any lot (used only
+        // when every lot is closed).
+        type LotGroup = (
+            Option<PositionSide>,
+            Decimal,
+            Decimal,
+            Option<NaiveDate>,
+            NaiveDate,
+        );
+        let mut grouped: BTreeMap<InstrumentId, LotGroup> = BTreeMap::new();
         for lot in &self.lots {
             let remaining = lot.remaining_quantity.value().max(Decimal::ZERO);
             let entry = grouped.entry(lot.instrument.clone()).or_insert((
                 None,
                 Decimal::ZERO,
                 Decimal::ZERO,
+                None,
                 lot.entry_date,
             ));
             entry.1 += remaining;
             entry.2 += remaining * lot.entry_price.value();
             entry.0 = Some(lot.side);
-            entry.3 = entry.3.min(lot.entry_date);
+            if remaining > Decimal::ZERO {
+                entry.3 = Some(entry.3.map_or(lot.entry_date, |d| d.min(lot.entry_date)));
+            }
+            entry.4 = entry.4.min(lot.entry_date);
         }
         let latest_stamp = self
             .lots
@@ -1609,7 +1620,9 @@ impl AccountState {
             .map(|lot| lot.created_at)
             .max()
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
-        for (instrument, (side, total_qty, weighted_basis, earliest_date)) in grouped {
+        for (instrument, (side, total_qty, weighted_basis, earliest_open, earliest_any)) in grouped
+        {
+            let earliest_date = earliest_open.unwrap_or(earliest_any);
             let entry_price = if total_qty > Decimal::ZERO {
                 Price::try_new(weighted_basis / total_qty).expect("non-negative price")
             } else {

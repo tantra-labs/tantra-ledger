@@ -111,9 +111,7 @@ fn test_entry_date_tracking() {
         Price::from_rupees("2000").unwrap(),
         NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     );
-    // There is no clock in the library: `HeldPosition::new` stamps the
-    // deterministic 2026-01-01 epoch date, which callers replace via
-    // `with_entry_date` when the real date is known.
+    // The entry date is a required argument (gap 0020): no default date.
     assert!(pos.entry_date >= NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
     assert!(pos.entry_date <= NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
 }
@@ -142,6 +140,9 @@ fn test_trade_dates() {
     assert!(result.successful);
     // At least one account should be affected
     assert!(!result.affected_accounts.is_empty());
+    // The settled buy opens a position dated on the trade date (gap 0020).
+    let pos = &state.accounts["acct1"].positions[0];
+    assert_eq!(pos.entry_date, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
 }
 
 #[test]
@@ -830,4 +831,24 @@ fn test_position_fill_entry_date_uses_ist_calendar_day() {
         acc.positions[0].entry_date,
         NaiveDate::from_ymd_opt(2026, 3, 3).unwrap()
     );
+}
+
+#[test]
+fn test_rebuild_positions_from_lots_ignores_closed_lot_dates() {
+    let closed_early = NaiveDate::from_ymd_opt(2025, 6, 1).unwrap();
+    let open_late = NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+    let mut closed = dated_lot("L1", closed_early);
+    closed.remaining_quantity = Quantity::from_u64(0);
+    let mut acc = AccountState::new(Currency::Inr, vec![]);
+    acc.lots.push(closed);
+    acc.lots.push(dated_lot("L2", open_late));
+    let split = CorporateAction::Split {
+        instrument: reliance(),
+        ratio_numerator: 2,
+        ratio_denominator: 1,
+        ex_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+    };
+    acc.apply_corporate_actions_to_lots(&[split], NaiveDate::from_ymd_opt(2026, 4, 1).unwrap());
+    assert_eq!(acc.positions.len(), 1);
+    assert_eq!(acc.positions[0].entry_date, open_late);
 }
