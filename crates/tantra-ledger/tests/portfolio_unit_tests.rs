@@ -946,6 +946,7 @@ fn test_rebuild_positions_net_short_flips_existing_position() {
     assert_eq!(pos.side, PositionSide::Short);
     assert_eq!(pos.quantity, Quantity::from_u64(60));
     assert_eq!(pos.entry_price, Price::from_rupees("600").unwrap());
+    assert_eq!(pos.entry_date, short_date);
 }
 
 /// Gap 0029: equal long and short lots rebuild to a flat position.

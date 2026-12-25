@@ -1588,7 +1588,8 @@ impl AccountState {
     /// average of the open lots on that side, and its entry date the earliest
     /// open lot on that side (the earliest lot of any side when nothing is
     /// open). A flat net keeps the position's side with quantity and entry
-    /// price zero. Positions for instruments that have lots but no position
+    /// price zero. An existing position keeps its entry date unless the net
+    /// flips its side. Positions for instruments that have lots but no position
     /// yet are created; positions whose instrument has no lots are left as-is
     /// (realized PnL and update stamps are preserved).
     fn rebuild_positions_from_lots(&mut self) {
@@ -1658,8 +1659,12 @@ impl AccountState {
                 .iter_mut()
                 .find(|p| p.instrument == instrument)
             {
-                if let Some(side) = net_side {
+                if let Some(side) = net_side
+                    && side != pos.side
+                {
+                    // A flip opens a position on the other side: date it from that side's lots.
                     pos.side = side;
+                    pos.entry_date = entry_date;
                 }
                 pos.quantity = quantity;
                 pos.entry_price = entry_price;
