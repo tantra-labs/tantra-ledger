@@ -15,13 +15,13 @@ the remaining future work is enumerated below.
 | # | Title | Severity | Status | Plan |
 |---|---|---|---|---|
 | [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
-| [0027](0027-full-pool-rebalance-and-unaffordable-pruning.md) | Discrete full-pool sells-before-buys equal-weight rebalancer, `--ignore-unaffordable` first-SIP pruning, partial-listing tolerance, and greedy residual sweep missing alongside buy-only `cashflow_mpo` | medium | open | consumers: `tantra-runtime` 0056, `tantra-ui` 0015, `tantra-ui-web` 0093 |
 | [0028](0028-non-india-statutory-fee-schedules.md) | Non-India statutory fee schedules (US, UK, JP) not implemented | medium | open | consumer: `tantra-runtime-backtest` (closed gap 0037) |
 
 ## Closed Gaps
 
 | # | Title | Closed In |
 |---|---|---|
+| 0027 | Discrete full-pool equal-weight rebalancer, unaffordable first-SIP pruning, partial-listing tolerance | Closed 2026-12-25 (root plan 0027 step 14): `rebalance_equal_weight_lot_pool`, `prune_unaffordable_first_tranche` (`3cfa93f`), `simulate_equal_weight_lot_sip` with late listings and serde types; unpriced holdings marked to their last price and listed in `stale_valuations`, plus `ever_held` (`6f0001e`). Consumers: `tantra-ui` wasm binding done (ui 0015 closed); `tantra-runtime` gap 0056 and `tantra-ui-web` gap 0093 stay open. |
 | 0019 | No event log / snapshots; aggregates not serializable | Closed 2026-12-25 (root plan 0027 step 13): OMS (`30e91d9`: `OrderEvent`, versioned `OrderBookSnapshot`, `from_events`, golden log), journal (`LedgerEvent`, `LedgerSnapshot`), portfolio (`PortfolioEvent`, `PortfolioBookSnapshot`, demat and calendar snapshots), repository record versions with `ConcurrencyConflict`. Runtime consumers: `PortfolioActor` restart-safe (runtime gap 0036), ledger snapshots as day-end archives; the OMS restore still reads the tables and cannot carry pending cancel or replace flags, which nothing sets yet: `tantra-runtime` gap 0071 (step 8). |
 | 0018 | Journal: bare `Decimal` legs with no currency, duplicate `JournalTransaction` type | Closed 2026-12-25 (root plan 0027 step 12): slices A–E earlier (private state, `DuplicateEntry`, `AccountKind`, product holdings accounts, short booking); (b) `Transaction` records its currency (serde default INR), `DoubleEntryLedger` has one and refuses others (`8091ec3`); (d) `JournalTransaction`/`PostingEntry` removed, `LedgerRepository::post_entry(&Transaction)` (`8091ec3`). Runtime migrated in `tantra-runtime` `03110e8`. Tests `journal_money_legs_tests`, `repository_and_sizing_tests`. |
 | 0026 | Cash-flow MPO inputs and plan have no serde contract | Closed 2026-12-21: serde and `CalendarSpec` in `1ea985d`; Python binding `multi_period_cashflow_optimize` in `tantra-ffi` `c2d2f99`. `JsonSchema` was left out; nothing needs it yet. |
