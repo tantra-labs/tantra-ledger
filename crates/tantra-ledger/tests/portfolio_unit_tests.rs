@@ -852,3 +852,116 @@ fn test_rebuild_positions_from_lots_ignores_closed_lot_dates() {
     assert_eq!(acc.positions.len(), 1);
     assert_eq!(acc.positions[0].entry_date, open_late);
 }
+
+fn sided_lot(id: &str, side: PositionSide, qty: u64, rupees: &str, date: NaiveDate) -> TaxLot {
+    let price = Price::from_rupees(rupees).unwrap();
+    TaxLot {
+        lot_id: id.into(),
+        account_id: AccountId::new("acct1"),
+        instrument: reliance(),
+        side,
+        entry_price: price,
+        quantity: Quantity::from_u64(qty),
+        remaining_quantity: Quantity::from_u64(qty),
+        entry_date: date,
+        created_at: fixed_timestamp(),
+        cost_basis: Money::notional(price, Quantity::from_u64(qty), Currency::Inr),
+    }
+}
+
+fn reliance_split_2_for_1() -> CorporateAction {
+    CorporateAction::Split {
+        instrument: reliance(),
+        ratio_numerator: 2,
+        ratio_denominator: 1,
+        ex_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+    }
+}
+
+/// Gap 0029: a delivery long and an intraday short of the same instrument
+/// rebuild to their net across a split, priced from the long lots only.
+#[test]
+fn test_rebuild_positions_nets_long_and_short_lots_across_split() {
+    let long_date = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let short_date = NaiveDate::from_ymd_opt(2026, 2, 10).unwrap();
+    let mut acc = AccountState::new(Currency::Inr, vec![]);
+    acc.lots
+        .push(sided_lot("DLV", PositionSide::Long, 100, "1000", long_date));
+    acc.lots.push(sided_lot(
+        "MIS",
+        PositionSide::Short,
+        30,
+        "1200",
+        short_date,
+    ));
+    acc.apply_corporate_actions_to_lots(
+        &[reliance_split_2_for_1()],
+        NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+    );
+    assert_eq!(acc.positions.len(), 1);
+    let pos = &acc.positions[0];
+    assert_eq!(pos.side, PositionSide::Long);
+    assert_eq!(pos.quantity, Quantity::from_u64(140));
+    assert_eq!(pos.entry_price, Price::from_rupees("500").unwrap());
+    assert_eq!(pos.entry_date, long_date);
+    // The lots themselves keep both sides.
+    let short = acc
+        .lots
+        .iter()
+        .find(|l| l.lot_id.as_str() == "MIS")
+        .unwrap();
+    assert_eq!(short.side, PositionSide::Short);
+    assert_eq!(short.remaining_quantity, Quantity::from_u64(60));
+}
+
+/// Gap 0029: when the short lots outweigh the long ones the rebuilt position
+/// is short, and an existing long position flips to it.
+#[test]
+fn test_rebuild_positions_net_short_flips_existing_position() {
+    let long_date = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let short_date = NaiveDate::from_ymd_opt(2026, 2, 10).unwrap();
+    let existing = HeldPosition::new(
+        reliance(),
+        PositionSide::Long,
+        Quantity::from_u64(10),
+        Price::from_rupees("1000").unwrap(),
+        long_date,
+    );
+    let mut acc = AccountState::new(Currency::Inr, vec![existing]);
+    acc.lots
+        .push(sided_lot("DLV", PositionSide::Long, 10, "1000", long_date));
+    acc.lots.push(sided_lot(
+        "MIS",
+        PositionSide::Short,
+        40,
+        "1200",
+        short_date,
+    ));
+    acc.apply_corporate_actions_to_lots(
+        &[reliance_split_2_for_1()],
+        NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+    );
+    assert_eq!(acc.positions.len(), 1);
+    let pos = &acc.positions[0];
+    assert_eq!(pos.side, PositionSide::Short);
+    assert_eq!(pos.quantity, Quantity::from_u64(60));
+    assert_eq!(pos.entry_price, Price::from_rupees("600").unwrap());
+}
+
+/// Gap 0029: equal long and short lots rebuild to a flat position.
+#[test]
+fn test_rebuild_positions_flat_net_is_zero_quantity() {
+    let date = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let mut acc = AccountState::new(Currency::Inr, vec![]);
+    acc.lots
+        .push(sided_lot("DLV", PositionSide::Long, 25, "1000", date));
+    acc.lots
+        .push(sided_lot("MIS", PositionSide::Short, 25, "1100", date));
+    acc.apply_corporate_actions_to_lots(
+        &[reliance_split_2_for_1()],
+        NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+    );
+    assert_eq!(acc.positions.len(), 1);
+    assert_eq!(acc.positions[0].quantity, Quantity::from_u64(0));
+    assert_eq!(acc.positions[0].entry_price, Price::ZERO);
+}

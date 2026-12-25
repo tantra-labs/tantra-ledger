@@ -1579,40 +1579,54 @@ impl AccountState {
     }
 
     /// Rebuild the aggregate [`HeldPosition`]s as a projection over the
-    /// [`TaxLot`] book: for every instrument held in lots, quantity is the sum
-    /// of the lots' `remaining_quantity` and entry price is the
-    /// remaining-quantity-weighted average of the lots' entry prices.
-    /// Positions for instruments that have lots but no position yet are
-    /// created; positions whose instrument has no lots are left as-is
-    /// (realized PnL, entry dates and update stamps are preserved).
+    /// [`TaxLot`] book (gap 0029).
+    ///
+    /// Lots of one instrument may be open on both sides (a delivery long and
+    /// an intraday short under product-aware matching), so the position is the
+    /// net: long remaining quantity minus short remaining quantity. Its side is
+    /// the side of the net, its entry price the remaining-quantity-weighted
+    /// average of the open lots on that side, and its entry date the earliest
+    /// open lot on that side (the earliest lot of any side when nothing is
+    /// open). A flat net keeps the position's side with quantity and entry
+    /// price zero. Positions for instruments that have lots but no position
+    /// yet are created; positions whose instrument has no lots are left as-is
+    /// (realized PnL and update stamps are preserved).
     fn rebuild_positions_from_lots(&mut self) {
-        // Per instrument: side, open quantity, weighted basis, earliest entry
-        // date of a lot still open, earliest entry date of any lot (used only
-        // when every lot is closed).
-        type LotGroup = (
-            Option<PositionSide>,
-            Decimal,
-            Decimal,
-            Option<NaiveDate>,
-            NaiveDate,
-        );
+        /// Open quantity, weighted basis and earliest open entry date of one side.
+        #[derive(Default)]
+        struct SideGroup {
+            qty: Decimal,
+            basis: Decimal,
+            earliest_open: Option<NaiveDate>,
+        }
+        struct LotGroup {
+            long: SideGroup,
+            short: SideGroup,
+            earliest_any: NaiveDate,
+        }
         let mut grouped: BTreeMap<InstrumentId, LotGroup> = BTreeMap::new();
         for lot in &self.lots {
             let remaining = lot.remaining_quantity.value().max(Decimal::ZERO);
-            let entry = grouped.entry(lot.instrument.clone()).or_insert((
-                None,
-                Decimal::ZERO,
-                Decimal::ZERO,
-                None,
-                lot.entry_date,
-            ));
-            entry.1 += remaining;
-            entry.2 += remaining * lot.entry_price.value();
-            entry.0 = Some(lot.side);
+            let entry = grouped
+                .entry(lot.instrument.clone())
+                .or_insert_with(|| LotGroup {
+                    long: SideGroup::default(),
+                    short: SideGroup::default(),
+                    earliest_any: lot.entry_date,
+                });
+            entry.earliest_any = entry.earliest_any.min(lot.entry_date);
+            let side = match lot.side {
+                PositionSide::Long => &mut entry.long,
+                PositionSide::Short => &mut entry.short,
+            };
+            side.qty += remaining;
+            side.basis += remaining * lot.entry_price.value();
             if remaining > Decimal::ZERO {
-                entry.3 = Some(entry.3.map_or(lot.entry_date, |d| d.min(lot.entry_date)));
+                side.earliest_open = Some(
+                    side.earliest_open
+                        .map_or(lot.entry_date, |d| d.min(lot.entry_date)),
+                );
             }
-            entry.4 = entry.4.min(lot.entry_date);
         }
         let latest_stamp = self
             .lots
@@ -1620,29 +1634,43 @@ impl AccountState {
             .map(|lot| lot.created_at)
             .max()
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
-        for (instrument, (side, total_qty, weighted_basis, earliest_open, earliest_any)) in grouped
-        {
-            let earliest_date = earliest_open.unwrap_or(earliest_any);
-            let entry_price = if total_qty > Decimal::ZERO {
-                Price::try_new(weighted_basis / total_qty).expect("non-negative price")
+        for (instrument, group) in grouped {
+            let net = group.long.qty - group.short.qty;
+            let (net_side, side_group) = if net > Decimal::ZERO {
+                (Some(PositionSide::Long), Some(&group.long))
+            } else if net < Decimal::ZERO {
+                (Some(PositionSide::Short), Some(&group.short))
             } else {
-                Price::ZERO
+                (None, None)
             };
+            let quantity = Quantity::try_new(net.abs()).expect("non-negative quantity");
+            let entry_price = match side_group {
+                Some(g) if g.qty > Decimal::ZERO => {
+                    Price::try_new(g.basis / g.qty).expect("non-negative price")
+                }
+                _ => Price::ZERO,
+            };
+            let entry_date = side_group
+                .and_then(|g| g.earliest_open)
+                .unwrap_or(group.earliest_any);
             if let Some(pos) = self
                 .positions
                 .iter_mut()
                 .find(|p| p.instrument == instrument)
             {
-                pos.quantity = Quantity::try_new(total_qty).expect("non-negative quantity");
+                if let Some(side) = net_side {
+                    pos.side = side;
+                }
+                pos.quantity = quantity;
                 pos.entry_price = entry_price;
             } else {
                 self.positions.push(
                     HeldPosition::new(
                         instrument,
-                        side.unwrap_or(PositionSide::Long),
-                        Quantity::try_new(total_qty).expect("non-negative quantity"),
+                        net_side.unwrap_or(PositionSide::Long),
+                        quantity,
                         entry_price,
-                        earliest_date,
+                        entry_date,
                     )
                     .with_updated_at(latest_stamp),
                 );
