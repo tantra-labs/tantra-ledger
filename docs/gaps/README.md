@@ -15,6 +15,7 @@ the remaining future work is enumerated below.
 | # | Title | Severity | Status | Plan |
 |---|---|---|---|---|
 | [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
+| [0029](0029-mixed-side-lots-and-product-aware-runtime-matching.md) | Positions rebuilt from lots assume one side per instrument, so the runtime cannot match lots by product | medium | open | root plan 0027 step 15 |
 | [0028](0028-non-india-statutory-fee-schedules.md) | Non-India statutory fee schedules (US, UK, JP) not implemented | medium | open | consumer: `tantra-runtime-backtest` (closed gap 0037) |
 
 ## Closed Gaps
