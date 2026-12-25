@@ -31,6 +31,7 @@ use thiserror::Error;
 /// Canonical ledger account code in the Chart of Accounts (owned by the
 /// journal crate; re-exported here as part of the domain vocabulary).
 pub use crate::journal::AccountCode;
+use crate::journal::Transaction;
 
 // ——————————————————————————————————————————————————————————————————————————
 // Domain Error
@@ -105,77 +106,6 @@ pub use tantra_core::PositionRecord;
 pub enum PostingSide {
     Debit,
     Credit,
-}
-
-/// Double-entry posting entry (debit or credit leg).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PostingEntry {
-    pub account: AccountCode,
-    pub amount: Money,
-}
-
-/// A balanced double-entry financial journal transaction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JournalTransaction {
-    pub id: TransactionId,
-    pub timestamp: DateTime<Utc>,
-    pub description: String,
-    pub debits: Vec<PostingEntry>,
-    pub credits: Vec<PostingEntry>,
-}
-
-impl JournalTransaction {
-    pub fn new(
-        id: impl Into<TransactionId>,
-        timestamp: DateTime<Utc>,
-        description: impl Into<String>,
-        debits: Vec<PostingEntry>,
-        credits: Vec<PostingEntry>,
-    ) -> Result<Self, DomainError> {
-        let tx = Self {
-            id: id.into(),
-            timestamp,
-            description: description.into(),
-            debits,
-            credits,
-        };
-        tx.validate()?;
-        Ok(tx)
-    }
-
-    pub fn validate(&self) -> Result<(), DomainError> {
-        if self.debits.is_empty() || self.credits.is_empty() {
-            return Err(DomainError::Validation(
-                "Transaction must contain at least one debit and one credit leg".to_string(),
-            ));
-        }
-
-        let mut total_debit = Decimal::ZERO;
-        for leg in &self.debits {
-            if leg.amount.amount() <= Decimal::ZERO {
-                return Err(DomainError::Validation(
-                    "Debit amount must be strictly positive".to_string(),
-                ));
-            }
-            total_debit += leg.amount.amount();
-        }
-
-        let mut total_credit = Decimal::ZERO;
-        for leg in &self.credits {
-            if leg.amount.amount() <= Decimal::ZERO {
-                return Err(DomainError::Validation(
-                    "Credit amount must be strictly positive".to_string(),
-                ));
-            }
-            total_credit += leg.amount.amount();
-        }
-
-        if total_debit != total_credit {
-            return Err(DomainError::UnbalancedLedger(total_debit, total_credit));
-        }
-
-        Ok(())
-    }
 }
 
 /// Monotonic per-record version for optimistic concurrency: `0` means the
@@ -279,7 +209,7 @@ pub trait PositionRepository: Send + Sync {
 /// Pure domain repository managing immutable double-entry ledger transactions and balances.
 pub trait LedgerRepository: Send + Sync {
     /// Post a balanced journal transaction to the general ledger.
-    fn post_entry(&mut self, tx: &JournalTransaction) -> Result<TransactionId, DomainError>;
+    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError>;
 
     /// Retrieve the current instantaneous balance of a specific ledger account code.
     fn get_balance(&self, account: &AccountCode) -> Result<Money, DomainError>;
@@ -486,7 +416,7 @@ impl PositionRepository for InMemoryPositionRepository {
 /// In-memory general ledger repository tracking double-entry transactions and balances.
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryLedgerRepository {
-    transactions: Vec<JournalTransaction>,
+    transactions: Vec<Transaction>,
     balances: BTreeMap<AccountCode, Decimal>,
     base_currency: Currency,
 }
@@ -502,18 +432,24 @@ impl InMemoryLedgerRepository {
 }
 
 impl LedgerRepository for InMemoryLedgerRepository {
-    fn post_entry(&mut self, tx: &JournalTransaction) -> Result<TransactionId, DomainError> {
-        tx.validate()?;
-
-        for deb in &tx.debits {
-            *self.balances.entry(deb.account.clone()).or_default() += deb.amount.amount();
+    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError> {
+        if tx.currency() != self.base_currency {
+            return Err(DomainError::Validation(format!(
+                "transaction currency {:?} differs from ledger base currency {:?}",
+                tx.currency(),
+                self.base_currency
+            )));
         }
-        for cred in &tx.credits {
-            *self.balances.entry(cred.account.clone()).or_default() -= cred.amount.amount();
+
+        for (account, amount) in tx.debits() {
+            *self.balances.entry(account.clone()).or_default() += *amount;
+        }
+        for (account, amount) in tx.credits() {
+            *self.balances.entry(account.clone()).or_default() -= *amount;
         }
 
         self.transactions.push(tx.clone());
-        Ok(tx.id.clone())
+        Ok(TransactionId::new(tx.id()))
     }
 
     fn get_balance(&self, account: &AccountCode) -> Result<Money, DomainError> {

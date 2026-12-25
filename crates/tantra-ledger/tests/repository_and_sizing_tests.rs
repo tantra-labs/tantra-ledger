@@ -14,6 +14,7 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 
+use std::collections::BTreeMap;
 use tantra_core::sizing::{PositionSizingRequest, SizingMethod, calculate_position_size};
 use tantra_core::uuid::Uuid;
 use tantra_core::{
@@ -24,8 +25,8 @@ use tantra_ledger::portfolio::{AccountState, HeldPosition, PortfolioState};
 use tantra_ledger::{
     AccountCode, AccountId, AlgoId, ClientOrderId, DomainError, FillReport,
     InMemoryLedgerRepository, InMemoryOrderRepository, InMemoryPositionRepository,
-    JournalTransaction, LedgerRepository, OrderRecord, OrderRepository, Portfolio,
-    PositionRepository, PostingEntry, TaxLot, TransactionId, evaluate_risk_budget,
+    LedgerRepository, OrderRecord, OrderRepository, Portfolio, PositionRepository, TaxLot,
+    Transaction, TransactionId, evaluate_risk_budget,
 };
 
 /// The fixed execution instant every test shares: 2026-02-20 09:15 UTC.
@@ -205,18 +206,13 @@ fn test_ledger_repository_posting_and_balance() {
     let capital_acct = AccountCode::new(AccountCode::OPENING_CAPITAL);
 
     // 1. Initial Deposit: Debit Cash ₹10,00,000, Credit Capital ₹10,00,000
-    let tx1 = JournalTransaction::new(
+    let legs = |acct: &AccountCode, n: i64| BTreeMap::from([(acct.clone(), Decimal::from(n))]);
+    let tx1 = Transaction::try_new(
         "TX_DEPOSIT_001",
         fixed_fill_time(),
+        legs(&cash_acct, 1_000_000),
+        legs(&capital_acct, 1_000_000),
         "Capital funding",
-        vec![PostingEntry {
-            account: cash_acct.clone(),
-            amount: Money::inr(Decimal::from(1_000_000)),
-        }],
-        vec![PostingEntry {
-            account: capital_acct.clone(),
-            amount: Money::inr(Decimal::from(1_000_000)),
-        }],
     )
     .unwrap();
 
@@ -226,22 +222,34 @@ fn test_ledger_repository_posting_and_balance() {
     let cash_balance = repo.get_balance(&cash_acct).unwrap();
     assert_eq!(cash_balance.amount(), Decimal::from(1_000_000));
 
-    // 2. Unbalanced entry must be rejected
-    let tx_unbalanced = JournalTransaction {
-        id: TransactionId::new("TX_BAD"),
-        timestamp: fixed_fill_time(),
-        description: "Bad transaction".to_string(),
-        debits: vec![PostingEntry {
-            account: cash_acct.clone(),
-            amount: Money::inr(Decimal::from(500)),
-        }],
-        credits: vec![PostingEntry {
-            account: capital_acct.clone(),
-            amount: Money::inr(Decimal::from(200)),
-        }],
-    };
-    let post_bad = repo.post_entry(&tx_unbalanced);
-    assert!(matches!(post_bad, Err(DomainError::UnbalancedLedger(..))));
+    // 2. Unbalanced entry is rejected at construction.
+    let tx_unbalanced = Transaction::try_new(
+        "TX_BAD",
+        fixed_fill_time(),
+        legs(&cash_acct, 500),
+        legs(&capital_acct, 200),
+        "Bad transaction",
+    );
+    assert!(tx_unbalanced.is_err());
+
+    // 3. A foreign-currency transaction is refused and changes nothing.
+    let usd_tx = Transaction::try_new_in(
+        Currency::Usd,
+        "TX_USD",
+        fixed_fill_time(),
+        legs(&cash_acct, 10),
+        legs(&capital_acct, 10),
+        "usd",
+    )
+    .unwrap();
+    assert!(matches!(
+        repo.post_entry(&usd_tx),
+        Err(DomainError::Validation(_))
+    ));
+    assert_eq!(
+        repo.get_balance(&cash_acct).unwrap().amount(),
+        Decimal::from(1_000_000)
+    );
 }
 
 #[test]

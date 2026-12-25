@@ -48,7 +48,7 @@ pub use contract_notes::{
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
-use tantra_core::OrderSide;
+use tantra_core::{Currency, Money, OrderSide};
 use thiserror::Error;
 
 /// Error types for ledger operations.
@@ -239,6 +239,9 @@ pub struct Transaction {
     #[serde(with = "decimal_map")]
     credits: BTreeMap<AccountCode, Decimal>,
     description: String,
+    /// Denomination of every leg; absent in older stored data, read as INR.
+    #[serde(default)]
+    currency: Currency,
 }
 
 /// Unvalidated wire form of [`Transaction`].
@@ -251,13 +254,22 @@ struct TransactionWire {
     #[serde(with = "decimal_map")]
     credits: BTreeMap<AccountCode, Decimal>,
     description: String,
+    #[serde(default)]
+    currency: Currency,
 }
 
 impl TryFrom<TransactionWire> for Transaction {
     type Error = LedgerError;
 
     fn try_from(w: TransactionWire) -> Result<Self, Self::Error> {
-        Self::try_new(w.id, w.timestamp, w.debits, w.credits, w.description)
+        Self::try_new_in(
+            w.currency,
+            w.id,
+            w.timestamp,
+            w.debits,
+            w.credits,
+            w.description,
+        )
     }
 }
 
@@ -352,8 +364,44 @@ impl Transaction {
         &self.description
     }
 
-    /// Validating constructor; see [`Transaction::validate`] rules.
+    /// Currency of every leg.
+    #[must_use]
+    pub fn currency(&self) -> Currency {
+        self.currency
+    }
+
+    /// Debit legs as [`Money`] in the transaction currency.
+    pub fn debit_legs(&self) -> impl Iterator<Item = (&AccountCode, Money)> + '_ {
+        let currency = self.currency;
+        self.debits
+            .iter()
+            .map(move |(a, d)| (a, Money::new(*d, currency)))
+    }
+
+    /// Credit legs as [`Money`] in the transaction currency.
+    pub fn credit_legs(&self) -> impl Iterator<Item = (&AccountCode, Money)> + '_ {
+        let currency = self.currency;
+        self.credits
+            .iter()
+            .map(move |(a, d)| (a, Money::new(*d, currency)))
+    }
+
+    /// Validating constructor for an INR transaction; see
+    /// [`Transaction::try_new_in`] for other currencies.
     pub fn try_new(
+        id: impl Into<String>,
+        timestamp: DateTime<Utc>,
+        debits: BTreeMap<AccountCode, Decimal>,
+        credits: BTreeMap<AccountCode, Decimal>,
+        description: impl Into<String>,
+    ) -> Result<Self, LedgerError> {
+        Self::try_new_in(Currency::Inr, id, timestamp, debits, credits, description)
+    }
+
+    /// Validating constructor for a transaction denominated in `currency`;
+    /// see [`Transaction::validate`] rules.
+    pub fn try_new_in(
+        currency: Currency,
         id: impl Into<String>,
         timestamp: DateTime<Utc>,
         debits: BTreeMap<AccountCode, Decimal>,
@@ -366,6 +414,7 @@ impl Transaction {
             debits,
             credits,
             description: description.into(),
+            currency,
         };
         tx.validate()?;
         Ok(tx)
@@ -397,25 +446,27 @@ impl Transaction {
 impl Transaction {
     /// Build a validated transaction from [`Money`] legs (gap 0018(b)).
     ///
-    /// Every leg must be INR (the ledger's denomination; mixed or foreign
-    /// currency yields [`LedgerError::InvalidAmount`]). Repeated accounts on a
-    /// side are summed; the remaining rules are those of [`Transaction::try_new`].
+    /// Legs may be in any currency, but all legs on both sides must share
+    /// one (else [`LedgerError::InvalidAmount`]); the transaction takes that
+    /// currency. Repeated accounts on a side are summed; the remaining rules
+    /// are those of [`Transaction::try_new_in`].
     ///
     /// # Errors
     /// [`LedgerError::InvalidAmount`] or [`LedgerError::UnknownAccount`].
     pub fn try_from_money_legs(
         id: impl Into<String>,
         timestamp: DateTime<Utc>,
-        debits: impl IntoIterator<Item = (AccountCode, tantra_core::Money)>,
-        credits: impl IntoIterator<Item = (AccountCode, tantra_core::Money)>,
+        debits: impl IntoIterator<Item = (AccountCode, Money)>,
+        credits: impl IntoIterator<Item = (AccountCode, Money)>,
         description: impl Into<String>,
     ) -> Result<Self, LedgerError> {
         fn collect(
-            legs: impl IntoIterator<Item = (AccountCode, tantra_core::Money)>,
+            legs: impl IntoIterator<Item = (AccountCode, Money)>,
+            currency: &mut Option<Currency>,
         ) -> Result<BTreeMap<AccountCode, Decimal>, LedgerError> {
             let mut out: BTreeMap<AccountCode, Decimal> = BTreeMap::new();
             for (account, money) in legs {
-                if money.currency() != tantra_core::Currency::Inr {
+                if *currency.get_or_insert(money.currency()) != money.currency() {
                     return Err(LedgerError::InvalidAmount);
                 }
                 let slot = out.entry(account).or_insert(Decimal::ZERO);
@@ -425,60 +476,16 @@ impl Transaction {
             }
             Ok(out)
         }
-        Self::try_new(
+        let mut currency = None;
+        let debits = collect(debits, &mut currency)?;
+        let credits = collect(credits, &mut currency)?;
+        Self::try_new_in(
+            currency.unwrap_or_default(),
             id,
             timestamp,
-            collect(debits)?,
-            collect(credits)?,
+            debits,
+            credits,
             description,
-        )
-    }
-}
-
-impl TryFrom<&Transaction> for crate::repository::JournalTransaction {
-    type Error = LedgerError;
-
-    /// Lift a journal transaction into the repository's `Money`-legged type
-    /// (gap 0018(d)); legs are INR and ordered by account code.
-    fn try_from(tx: &Transaction) -> Result<Self, LedgerError> {
-        tx.validate()?;
-        let legs = |m: &BTreeMap<AccountCode, Decimal>| {
-            m.iter()
-                .map(|(account, amount)| crate::repository::PostingEntry {
-                    account: account.clone(),
-                    amount: tantra_core::Money::inr(*amount),
-                })
-                .collect::<Vec<_>>()
-        };
-        Self::new(
-            tantra_core::TransactionId::new(tx.id.clone()),
-            tx.timestamp,
-            tx.description.clone(),
-            legs(&tx.debits),
-            legs(&tx.credits),
-        )
-        .map_err(|_| LedgerError::InvalidAmount)
-    }
-}
-
-impl TryFrom<&crate::repository::JournalTransaction> for Transaction {
-    type Error = LedgerError;
-
-    /// Lower a repository `JournalTransaction` into the journal type
-    /// (gap 0018(d)); non-INR legs are rejected and all rules of
-    /// [`Transaction::try_from_money_legs`] apply.
-    fn try_from(jt: &crate::repository::JournalTransaction) -> Result<Self, LedgerError> {
-        let legs = |v: &[crate::repository::PostingEntry]| {
-            v.iter()
-                .map(|p| (p.account.clone(), p.amount))
-                .collect::<Vec<_>>()
-        };
-        Self::try_from_money_legs(
-            jt.id.as_str(),
-            jt.timestamp,
-            legs(&jt.debits),
-            legs(&jt.credits),
-            jt.description.clone(),
         )
     }
 }
@@ -488,6 +495,8 @@ impl TryFrom<&crate::repository::JournalTransaction> for Transaction {
 /// balance sheet integrity across the full Indian equity trading lifecycle.
 #[derive(Debug, Clone, Default)]
 pub struct DoubleEntryLedger {
+    /// Denomination this ledger accepts (INR by default).
+    currency: Currency,
     debit_balances: BTreeMap<AccountCode, Decimal>,
     credit_balances: BTreeMap<AccountCode, Decimal>,
     transactions: Vec<Transaction>,
@@ -511,6 +520,19 @@ impl DoubleEntryLedger {
             max_transactions: Some(max_transactions),
             ..Self::default()
         }
+    }
+
+    /// Set the denomination this ledger accepts (builder; INR by default).
+    #[must_use]
+    pub fn with_currency(mut self, currency: Currency) -> Self {
+        self.currency = currency;
+        self
+    }
+
+    /// Denomination this ledger accepts.
+    #[must_use]
+    pub fn currency(&self) -> Currency {
+        self.currency
     }
 
     /// Configured transaction cap, if any.
@@ -593,6 +615,9 @@ impl DoubleEntryLedger {
     /// `UnknownAccount`, `DuplicateEntry` (reused id).
     pub fn post(&mut self, transaction: Transaction) -> Result<(), LedgerError> {
         transaction.validate()?;
+        if transaction.currency != self.currency {
+            return Err(LedgerError::InvalidAmount);
+        }
         if self.posted_ids.contains(&transaction.id) {
             return Err(LedgerError::DuplicateEntry(transaction.id));
         }
@@ -772,6 +797,7 @@ impl DoubleEntryLedger {
             debits,
             credits,
             description: "Opening capital deposit".to_string(),
+            currency: self.currency,
         })
     }
 
@@ -852,6 +878,7 @@ impl DoubleEntryLedger {
             debits,
             credits,
             description: product_description("buy", product),
+            currency: self.currency,
         })
     }
 
@@ -962,6 +989,7 @@ impl DoubleEntryLedger {
             debits,
             credits,
             description: product_description("sell", product),
+            currency: self.currency,
         })
     }
 
@@ -1000,6 +1028,7 @@ impl DoubleEntryLedger {
             debits,
             credits,
             description: product_description("short open", product),
+            currency: self.currency,
         })
     }
 
@@ -1037,6 +1066,7 @@ impl DoubleEntryLedger {
             debits,
             credits,
             description: product_description("short cover", product),
+            currency: self.currency,
         })
     }
 }
