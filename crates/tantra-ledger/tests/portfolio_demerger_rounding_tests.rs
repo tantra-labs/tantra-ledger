@@ -151,9 +151,11 @@ proptest! {
         let fq = c.as_ref().map(|c| c.fractional_quantity.value()).unwrap_or_default();
         let fb = c.as_ref().map(|c| c.basis.amount()).unwrap_or_default();
         let kept_q = l2.as_ref().map(|x| x.remaining_quantity.value()).unwrap_or_default();
+        // Basis is the lot's exact `cost_basis` share (gap 0021), not quantity x entry price,
+        // which is inexact once the child's basis is rounded to the minor unit.
         let kept_basis = l2
             .as_ref()
-            .map(|x| x.remaining_quantity.value() * x.entry_price.value())
+            .map(|x| x.remaining_basis().unwrap().amount())
             .unwrap_or_default();
         // Entitlement conserved, retained shares whole, fraction < 1.
         let qeps = Decimal::from_str("0.000000000000000001").unwrap();
@@ -161,9 +163,8 @@ proptest! {
         prop_assert_eq!(kept_q, kept_q.floor());
         prop_assert!(fq < Decimal::ONE);
         // Basis conserved within decimal dust.
-        let exact_basis = exact_lot.remaining_quantity.value() * exact_lot.entry_price.value();
-        let eps = Decimal::from_str("0.0000000001").unwrap();
-        prop_assert!((kept_basis + fb - exact_basis).abs() < eps);
+        let exact_basis = exact_lot.remaining_basis().unwrap().amount();
+        prop_assert_eq!(kept_basis + fb, exact_basis);
     }
 }
 
