@@ -18,5 +18,6 @@ Tax buckets: an intraday (speculative) sell that consumes a delivery lot is repo
 
 1. Ledger: rebuild positions from the net signed quantity per instrument (long lots minus short lots), with the side of the net and an entry price from the lots on that side; test a delivery long plus an intraday short across a split.
 2. Runtime: `track_lots` switches to `match_lots_for_product(&lot_fill, fill.product)`; test that an intraday sell leaves a delivery lot untouched.
+3. Runtime: the tax summary (`PortfolioActor::tax_summary`) uses `TaxSummary::from_fills` (position-level averages); build it from the matched lots (`TaxSummary::from_matched_lots`) so the lot classifications decide short or long term.
 
 **Verification**: `cargo test -p tantra-ledger --profile prod --test portfolio_unit_tests`; runtime `cargo test -p tantra-runtime-engine --profile prod --test actors_portfolio_journal_tests`; `make prod` in both.

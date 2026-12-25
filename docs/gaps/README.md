@@ -14,7 +14,6 @@ the remaining future work is enumerated below.
 
 | # | Title | Severity | Status | Plan |
 |---|---|---|---|---|
-| [0020](0020-tax-lot-classification-and-dates.md) | Lot book lacks product classification; UTC dates, hard-coded holding period | medium | open | [0006](../plans/0006-design-review-2026-11.md) |
 | [0029](0029-mixed-side-lots-and-product-aware-runtime-matching.md) | Positions rebuilt from lots assume one side per instrument, so the runtime cannot match lots by product | medium | open | root plan 0027 step 15 |
 | [0028](0028-non-india-statutory-fee-schedules.md) | Non-India statutory fee schedules (US, UK, JP) not implemented | medium | open | consumer: `tantra-runtime-backtest` (closed gap 0037) |
 
@@ -22,6 +21,7 @@ the remaining future work is enumerated below.
 
 | # | Title | Closed In |
 |---|---|---|
+| 0020 | Lot book lacked product classification; UTC dates, hard-coded holding period | Closed 2026-12-25 (root plan 0027 steps 12 and 14): IST holding days and `LotMatch` remainder (slice A); `LotClassification` side-map, `match_lots_for_product`, `TaxSummary::from_matched_lots` (slice B); required `entry_date`, no default date (`0e99f94`, `174da93`). Runtime records each lot's product and threshold (`tantra-runtime` `63624ee`). Product-aware matching in the runtime waits on [0029](0029-mixed-side-lots-and-product-aware-runtime-matching.md). |
 | 0027 | Discrete full-pool equal-weight rebalancer, unaffordable first-SIP pruning, partial-listing tolerance | Closed 2026-12-25 (root plan 0027 step 14): `rebalance_equal_weight_lot_pool`, `prune_unaffordable_first_tranche` (`3cfa93f`), `simulate_equal_weight_lot_sip` with late listings and serde types; unpriced holdings marked to their last price and listed in `stale_valuations`, plus `ever_held` (`6f0001e`). Consumers: `tantra-ui` wasm binding done (ui 0015 closed); `tantra-runtime` gap 0056 and `tantra-ui-web` gap 0093 stay open. |
 | 0019 | No event log / snapshots; aggregates not serializable | Closed 2026-12-25 (root plan 0027 step 13): OMS (`30e91d9`: `OrderEvent`, versioned `OrderBookSnapshot`, `from_events`, golden log), journal (`LedgerEvent`, `LedgerSnapshot`), portfolio (`PortfolioEvent`, `PortfolioBookSnapshot`, demat and calendar snapshots), repository record versions with `ConcurrencyConflict`. Runtime consumers: `PortfolioActor` restart-safe (runtime gap 0036), ledger snapshots as day-end archives; the OMS restore still reads the tables and cannot carry pending cancel or replace flags, which nothing sets yet: `tantra-runtime` gap 0071 (step 8). |
 | 0018 | Journal: bare `Decimal` legs with no currency, duplicate `JournalTransaction` type | Closed 2026-12-25 (root plan 0027 step 12): slices A–E earlier (private state, `DuplicateEntry`, `AccountKind`, product holdings accounts, short booking); (b) `Transaction` records its currency (serde default INR), `DoubleEntryLedger` has one and refuses others (`8091ec3`); (d) `JournalTransaction`/`PostingEntry` removed, `LedgerRepository::post_entry(&Transaction)` (`8091ec3`). Runtime migrated in `tantra-runtime` `03110e8`. Tests `journal_money_legs_tests`, `repository_and_sizing_tests`. |
