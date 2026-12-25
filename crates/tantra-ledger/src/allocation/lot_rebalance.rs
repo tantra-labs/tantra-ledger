@@ -378,6 +378,20 @@ pub struct LotSipRebalanceRecord {
     pub plan: EqualWeightRebalancePlan,
 }
 
+/// A held instrument valued at an earlier session's price because the current
+/// session carried no price for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleValuation {
+    /// Session whose equity point used the stale price.
+    pub date: NaiveDate,
+    /// The held instrument.
+    pub instrument: InstrumentId,
+    /// Session date the price was observed on.
+    pub priced_on: NaiveDate,
+    /// The last known price used for the valuation.
+    pub price: Price,
+}
+
 /// Outcome of [`simulate_equal_weight_lot_sip`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LotSipSimulation {
@@ -394,6 +408,12 @@ pub struct LotSipSimulation {
     pub ignored_unaffordable: Vec<InstrumentId>,
     /// Universe instruments (incl. ignored) with zero quantity at the END of the run (not "ever held"), sorted.
     pub never_held: Vec<InstrumentId>,
+    /// Held instruments valued at a last known price, in session then instrument order.
+    #[serde(default)]
+    pub stale_valuations: Vec<StaleValuation>,
+    /// Instruments with a positive held quantity after any session, sorted.
+    #[serde(default)]
+    pub ever_held: Vec<InstrumentId>,
     /// Initial cash plus every session's SIP budget.
     pub total_contributed: Money,
     /// Money-weighted annualised return; `None` if undefined.
@@ -409,8 +429,9 @@ pub struct LotSipSimulation {
 /// `initial_cash` is an external deposit on `sessions[0].date` and the starting
 /// pool cash. Instruments absent from a session's prices are excluded from that
 /// session's denominator; held instruments absent from a session are carried
-/// untouched but valued at zero in that session's equity point (documented
-/// limitation). Errors (`InvalidArgument`): empty sessions, non-ascending
+/// untouched and marked to their last known price in that session's equity
+/// point, each such valuation being recorded in `stale_valuations` (gap 0027).
+/// Errors (`InvalidArgument`): empty sessions, non-ascending
 /// dates, empty session prices, plus any rebalance error. See tantra-ledger
 /// gap 0027.
 pub fn simulate_equal_weight_lot_sip(
@@ -444,6 +465,9 @@ pub fn simulate_equal_weight_lot_sip(
     let mut flows: Vec<(NaiveDate, Money)> = Vec::new();
     let mut points: Vec<ValuationPoint> = Vec::with_capacity(sessions.len());
     let mut total = Decimal::ZERO;
+    let mut last_price: BTreeMap<InstrumentId, (NaiveDate, Price)> = BTreeMap::new();
+    let mut stale_valuations: Vec<StaleValuation> = Vec::new();
+    let mut ever_held: std::collections::BTreeSet<InstrumentId> = std::collections::BTreeSet::new();
 
     for (i, s) in sessions.iter().enumerate() {
         let mut active: BTreeMap<InstrumentId, Price> = s
@@ -475,10 +499,31 @@ pub fn simulate_equal_weight_lot_sip(
         }
         cash = plan.cash_after;
         let mut equity = cash.amount();
-        for (id, p) in &active {
-            if let Some(q) = held.get(id) {
-                equity = add(equity, mul(q.value(), p.value())?)?;
+        for (id, p) in &s.prices {
+            last_price.insert(id.clone(), (s.date, *p));
+        }
+        for (id, q) in &held {
+            if q.value() <= Decimal::ZERO {
+                continue;
             }
+            ever_held.insert(id.clone());
+            let price = match s.prices.get(id) {
+                Some(p) => *p,
+                None => {
+                    let (priced_on, p) = last_price
+                        .get(id)
+                        .copied()
+                        .ok_or_else(|| invalid(format!("no price known for held {id}")))?;
+                    stale_valuations.push(StaleValuation {
+                        date: s.date,
+                        instrument: id.clone(),
+                        priced_on,
+                        price: p,
+                    });
+                    p
+                }
+            };
+            equity = add(equity, mul(q.value(), price.value())?)?;
         }
         let mut flow = plan.sip_budget.amount();
         if i == 0 {
@@ -519,6 +564,8 @@ pub fn simulate_equal_weight_lot_sip(
         final_cash: cash,
         ignored_unaffordable: ignored,
         never_held,
+        stale_valuations,
+        ever_held: ever_held.into_iter().collect(),
         total_contributed: Money::new(total, ccy),
         xirr: xirr_v,
         twrr: twrr_v,

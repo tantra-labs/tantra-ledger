@@ -479,3 +479,62 @@ fn lot_sip_types_round_trip_through_json() {
     let sim_back: LotSipSimulation = serde_json::from_str(&json).unwrap();
     assert_eq!(sim_back, sim);
 }
+
+#[test]
+fn sip_held_but_absent_instrument_is_marked_to_last_price() {
+    let sessions = [
+        sess(1, &[("A", dec!(100)), ("B", dec!(100))], dec!(1)),
+        sess(2, &[("A", dec!(100))], dec!(0)),
+    ];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(false)).unwrap();
+    let eq: Vec<Decimal> = sim.equity_curve.iter().map(|(_, m)| m.amount()).collect();
+    assert_eq!(eq, vec![dec!(200), dec!(200)]);
+    assert_eq!(sim.stale_valuations.len(), 1);
+    let sv = &sim.stale_valuations[0];
+    assert_eq!(sv.date, day(2));
+    assert_eq!(sv.instrument, id("B"));
+    assert_eq!(sv.priced_on, day(1));
+    assert_eq!(sv.price, px(dec!(100)));
+}
+
+#[test]
+fn sip_fully_priced_has_no_stale_valuations() {
+    let sessions = [
+        sess(1, &[("A", dec!(100)), ("B", dec!(100))], dec!(1)),
+        sess(2, &[("A", dec!(100)), ("B", dec!(200))], dec!(1)),
+    ];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(false)).unwrap();
+    assert!(sim.stale_valuations.is_empty());
+    let eq: Vec<Decimal> = sim.equity_curve.iter().map(|(_, m)| m.amount()).collect();
+    assert_eq!(eq, vec![dec!(200), dec!(600)]);
+    assert_eq!(sim.ever_held, vec![id("A"), id("B")]);
+}
+
+#[test]
+fn sip_ever_held_includes_fully_sold_instrument() {
+    let sessions = [
+        sess(1, &[("A", dec!(100)), ("B", dec!(100))], dec!(1)),
+        sess(2, &[("A", dec!(100)), ("B", dec!(100000))], dec!(0)),
+    ];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(false)).unwrap();
+    assert_eq!(sim.final_holdings[&id("B")].value(), dec!(0));
+    assert!(sim.ever_held.contains(&id("B")));
+    assert!(sim.never_held.contains(&id("B")));
+}
+
+#[test]
+fn sip_json_without_new_fields_deserializes_empty() {
+    let sessions = [sess(1, &[("A", dec!(100))], dec!(1))];
+    let sim =
+        simulate_equal_weight_lot_sip(inr(dec!(0)), &sessions, &ZeroFee, &sip_cfg(false)).unwrap();
+    let mut v: serde_json::Value = serde_json::to_value(&sim).unwrap();
+    let o = v.as_object_mut().unwrap();
+    o.remove("stale_valuations");
+    o.remove("ever_held");
+    let back: LotSipSimulation = serde_json::from_value(v).unwrap();
+    assert!(back.stale_valuations.is_empty());
+    assert!(back.ever_held.is_empty());
+}
