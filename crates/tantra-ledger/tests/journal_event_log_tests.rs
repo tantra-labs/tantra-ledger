@@ -207,3 +207,40 @@ proptest! {
         prop_assert!(restored.verify_accounting_identity().is_ok());
     }
 }
+
+fn usd_tx(id: &str, amount: Decimal) -> Transaction {
+    Transaction::try_new_in(
+        tantra_core::Currency::Usd,
+        id,
+        ts(),
+        legs(AccountCode::CASH_AT_BROKER, amount),
+        legs(AccountCode::OPENING_CAPITAL, amount),
+        "deposit",
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_non_inr_ledger_restores_from_its_snapshot() {
+    let mut ledger = DoubleEntryLedger::new().with_currency(tantra_core::Currency::Usd);
+    ledger.post(usd_tx("u1", dec("5"))).unwrap();
+    ledger.post(usd_tx("u2", dec("7"))).unwrap();
+    let restored = DoubleEntryLedger::restore(ledger.to_snapshot()).unwrap();
+    assert_eq!(restored.currency(), tantra_core::Currency::Usd);
+    assert_same(&ledger, &restored);
+    let from_log = DoubleEntryLedger::from_log(ledger.transactions().to_vec()).unwrap();
+    assert_eq!(from_log.currency(), tantra_core::Currency::Usd);
+}
+
+#[test]
+fn a_log_that_mixes_currencies_is_refused() {
+    assert!(DoubleEntryLedger::from_log(vec![tx("t1", dec("1")), usd_tx("u1", dec("1"))]).is_err());
+    let snap = LedgerSnapshot {
+        schema_version: LEDGER_SNAPSHOT_SCHEMA_VERSION,
+        transactions: vec![usd_tx("u1", dec("1")), tx("t1", dec("1"))],
+    };
+    match DoubleEntryLedger::restore(snap) {
+        Err(LedgerLogError::Replay { index, .. }) => assert_eq!(index, 1),
+        other => panic!("expected Replay, got {other:?}"),
+    }
+}

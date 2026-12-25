@@ -540,13 +540,23 @@ impl DoubleEntryLedger {
         self.max_transactions
     }
 
-    /// Replay a transaction log through [`Self::post`].
+    /// Replay a transaction log through [`Self::post`]. The ledger takes the
+    /// currency of the first transaction (INR for an empty log); a log that
+    /// mixes currencies is refused.
     pub fn from_log(txs: impl IntoIterator<Item = Transaction>) -> Result<Self, LedgerError> {
         let mut ledger = Self::new();
         for tx in txs {
+            ledger.adopt_currency_if_empty(&tx);
             ledger.post(tx)?;
         }
         Ok(ledger)
+    }
+
+    /// Before the first posting of a replay, take that transaction's currency.
+    fn adopt_currency_if_empty(&mut self, tx: &Transaction) {
+        if self.transactions.is_empty() {
+            self.currency = tx.currency;
+        }
     }
 
     /// Apply one journal event (post-through, all invariants re-checked).
@@ -557,11 +567,14 @@ impl DoubleEntryLedger {
     }
 
     /// Rebuild a ledger by replaying events; errors carry the failing index.
+    /// The currency is taken from the first transaction, as in [`Self::from_log`].
     pub fn from_events(
         events: impl IntoIterator<Item = LedgerEvent>,
     ) -> Result<Self, LedgerLogError> {
         let mut ledger = Self::new();
         for (index, event) in events.into_iter().enumerate() {
+            let LedgerEvent::Posted { transaction } = &event;
+            ledger.adopt_currency_if_empty(transaction);
             ledger.apply(&event).map_err(|e| LedgerLogError::Replay {
                 index,
                 cause: e.to_string(),
