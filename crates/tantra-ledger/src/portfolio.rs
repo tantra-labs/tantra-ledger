@@ -36,7 +36,9 @@ use std::fmt;
 
 /// Re-export the canonical kernel vocabulary at the crate root so downstream
 /// gates import only this crate.
-pub use tantra_core::{Currency, InstrumentId, Money, OrderSide, PositionSide, Price, Quantity};
+pub use tantra_core::{
+    AccountId, Currency, InstrumentId, Money, OrderSide, PositionSide, Price, Quantity,
+};
 
 /// Indian clearing calendar for NSE/BSE trading and settlement holidays.
 /// Determines valid trading days and settlement days (T+1).
@@ -563,6 +565,19 @@ impl ActionId {
                 hasher.update(b"DIVIDEND:");
                 hasher.update(ex_date.to_string().as_bytes());
             }
+            CorporateAction::Allotment {
+                account,
+                quantity,
+                ex_date,
+                ..
+            } => {
+                hasher.update(b"ALLOTMENT:");
+                hasher.update(ex_date.to_string().as_bytes());
+                hasher.update(b":");
+                hasher.update(account.0.as_bytes());
+                hasher.update(b":");
+                hasher.update(quantity.value().to_string().as_bytes());
+            }
             CorporateAction::Demerger {
                 new_instrument,
                 ex_date,
@@ -635,6 +650,15 @@ pub enum CorporateAction {
         cost_basis_allocation_pct: Decimal, // % of original cost basis allocated to new instrument
         ex_date: NaiveDate,
     },
+    /// Free allotment of shares to one account (e.g. an IPO or ESOP grant).
+    /// Opens a zero-cost lot; no cash moves and no journal transaction is
+    /// posted (the gain is taxed at sale).
+    Allotment {
+        account: AccountId,
+        instrument: InstrumentId,
+        quantity: Quantity,
+        ex_date: NaiveDate,
+    },
 }
 
 impl CorporateAction {
@@ -644,6 +668,7 @@ impl CorporateAction {
             CorporateAction::Split { instrument, .. }
             | CorporateAction::Bonus { instrument, .. }
             | CorporateAction::Dividend { instrument, .. }
+            | CorporateAction::Allotment { instrument, .. }
             | CorporateAction::Demerger { instrument, .. } => instrument,
         }
     }
@@ -654,6 +679,7 @@ impl CorporateAction {
             CorporateAction::Split { ex_date, .. }
             | CorporateAction::Bonus { ex_date, .. }
             | CorporateAction::Dividend { ex_date, .. }
+            | CorporateAction::Allotment { ex_date, .. }
             | CorporateAction::Demerger { ex_date, .. } => *ex_date,
         }
     }
@@ -1067,6 +1093,9 @@ pub fn apply_corporate_action(
             let income = record_dividend(pos, *amount_per_share);
             (income, None)
         }
+        // Allotments are applied to lots per account
+        // (`AccountState::apply_allotment`); aggregate positions are unchanged.
+        CorporateAction::Allotment { .. } => (Money::inr(Decimal::ZERO), None),
         CorporateAction::Demerger {
             new_instrument,
             allocation_numerator,
@@ -1496,6 +1525,8 @@ impl AccountState {
                 continue;
             }
             match action {
+                // Applied per account by `apply_allotment`; never marked here.
+                CorporateAction::Allotment { .. } => continue,
                 CorporateAction::Split {
                     instrument,
                     ratio_numerator,
@@ -1576,6 +1607,47 @@ impl AccountState {
         }
         self.rebuild_positions_from_lots();
         total_dividend
+    }
+
+    /// Apply a free [`CorporateAction::Allotment`] to this account: opens a
+    /// zero-cost long lot dated at the ex-date. The caller picks the account
+    /// (this state does not know its own id). Returns `false` with no change
+    /// unless `action` is an allotment with `ex_date <= as_of` not yet applied.
+    pub fn apply_allotment(&mut self, action: &CorporateAction, as_of: NaiveDate) -> bool {
+        let CorporateAction::Allotment {
+            account,
+            instrument,
+            quantity,
+            ex_date,
+        } = action
+        else {
+            return false;
+        };
+        if *ex_date > as_of {
+            return false;
+        }
+        let action_id = action.action_id();
+        if self.applied_corporate_actions.contains(&action_id) {
+            return false;
+        }
+        let currency = instrument.exchange().currency();
+        self.lots.push(TaxLot {
+            lot_id: format!("allot:{action_id}").into(),
+            account_id: account.clone(),
+            instrument: instrument.clone(),
+            side: PositionSide::Long,
+            entry_price: Price::ZERO,
+            quantity: *quantity,
+            cost_basis: Money::zero(currency),
+            remaining_quantity: *quantity,
+            entry_date: *ex_date,
+            created_at: ex_date
+                .and_hms_opt(0, 0, 0)
+                .map_or(DateTime::<Utc>::UNIX_EPOCH, |t| t.and_utc()),
+        });
+        self.applied_corporate_actions.insert(action_id);
+        self.rebuild_positions_from_lots();
+        true
     }
 
     /// Rebuild the aggregate [`HeldPosition`]s as a projection over the
