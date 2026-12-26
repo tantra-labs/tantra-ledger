@@ -15,6 +15,7 @@ the remaining future work is enumerated below.
 | # | Title | Severity | Status | Plan |
 |---|---|---|---|---|
 | [0028](0028-non-india-statutory-fee-schedules.md) | Non-India statutory fee schedules (US, UK, JP) not implemented | medium | open | consumer: `tantra-runtime-backtest` (closed gap 0037) |
+| [0030](0030-charge-schedule-and-legacy-tax-removal.md) | Effective-dated `ChargeSchedule`, retire legacy floor-rounded `TaxCalculator` methods, and `Decimal` `pass_rate` | medium | open (2026-12-26) | root [0027](../../../docs/plans/0027-backlog-burn-down.md) §4 |
 
 ## Closed Gaps
 

@@ -18,12 +18,13 @@ every remaining roadmap item is now a numbered gap under
 
 | # | Title | Target Scope | Status |
 |---|-------|--------------|------|
-| [0006](0006-design-review-2026-11.md) | tantra-ledger design review (2026-11): OMS/journal correctness, idempotent fills & event-sourced persistence | `tantra-ledger-portfolio`, `-oms`, `-journal`, `tantra-ledger` facade | Proposed (2026-11-23) — gaps 0014–0022 |
+| *(none)* | — | — | — |
 
 ## Implemented Plans
 
 | # | Title | Target Scope | Implemented In |
 |---|-------|--------------|----------------|
+| 0006 | tantra-ledger design review (2026-11): OMS/journal correctness, idempotent fills & event-sourced persistence | `tantra-ledger-portfolio`, `-oms`, `-journal`, `tantra-ledger` facade | Retired 2026-12-26 (root plan 0027 step 27): gaps 0014–0022 closed; R1/R2 covered by Steps 10/12/15/24; R3/R4 remaining `ChargeSchedule`, legacy `TaxCalculator` removal, and `pass_rate() -> Decimal` filed as gap `0030`. |
 | 0007 | Portfolio Concentration Delta, `Constraint::GroupBounds`, Cash-Flow Discrete MPO & Exact-Decimal `XIRR` | `tantra-ledger-allocation`, `tantra-ledger-performance` | Implemented 2026-11-28 (root plan `0024` Phase 1, L1): phase A `ebe0c4f` (GroupBounds, shared constraints module, concentration delta), phase B `95e7f15` (cash-flow SIP MPO) + `fe0d650` (`xirr`/`twrr_series`). Gaps 0023–0024 closed. |
 | 0001 | Portfolio Allocation & Optimization Engine | `tantra-ledger-allocation` | Phase 1: `AllocationObjective::{MeanVariance, RiskParity}`, `Constraint::WeightBounds`, `PortfolioState` read-adapter, `TargetWeights` (custom serde), pure `optimize()` in exact `Decimal` (Gaussian elimination, fixed-point risk parity, clip-and-renormalize bounds); 17 tests in `tests/optimize_tests.rs`; commit `b35a314`. Phases 2–4 shipped by plan 0003 (closed). |
 | 0002 | Trade performance journal: annotations & analytics engine | `tantra-ledger-performance` | Phases 1–3: data model (`JournalAccount`, `TradeAnnotation`, `JournalNote`, `ClosedTrade`) + `JournalStore`; `PerformanceMetrics` engine + `EdgeScore` (v1 formula); `PnlCalendar` daily P&L aggregation + `compare_accounts` / `compare_account_vs_prior`. Pure, zero-I/O, zero-float; 42 tests in `tests/`; commits `2a3a04e`, `1b7fb97`. Determinism + v2 edge score shipped by plan 0004 (closed). |
