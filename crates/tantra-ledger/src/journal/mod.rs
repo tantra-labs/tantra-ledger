@@ -35,8 +35,11 @@
 //!   methods round half-even to 2 dp.
 
 mod contract_notes;
+mod margin;
 pub mod segments;
 pub mod statutory;
+
+pub use margin::{CollateralBook, MAX_OPEN_MARGIN_BLOCKS, Pledge};
 
 pub use contract_notes::{
     ComparisonResult, ContractNoteTrade, CsvRecord, GoldenTestReport, GoldenTestRunner,
@@ -65,6 +68,30 @@ pub enum LedgerError {
     /// The configured transaction cap was reached (fail closed, gap 0022).
     #[error("Transaction log capacity exceeded (limit {limit})")]
     CapacityExceeded { limit: usize },
+    /// Cash at broker cannot cover the requested block / repayment.
+    #[error("Insufficient cash: required {required}, available {available}")]
+    InsufficientCash {
+        required: Decimal,
+        available: Decimal,
+    },
+    /// A margin block with this id is already open.
+    #[error("Margin block already open: {0}")]
+    DuplicateMarginBlock(String),
+    /// No open margin block with this id.
+    #[error("Unknown margin block: {0}")]
+    UnknownMarginBlock(String),
+    /// Haircut outside `0..=1` or a cash ratio outside `(0, 1]`.
+    #[error("Invalid haircut or ratio")]
+    InvalidRatio,
+    /// Unpledge quantity exceeds what is pledged.
+    #[error("Unpledge exceeds pledged quantity for {0}")]
+    ExceedsPledged(String),
+    /// No mark price supplied for a pledged instrument (never valued as zero).
+    #[error("Missing mark price for pledged instrument {0}")]
+    MissingMark(String),
+    /// MTF repayment exceeds the outstanding funded amount.
+    #[error("Repayment exceeds MTF outstanding {outstanding}")]
+    ExceedsMtfOutstanding { outstanding: Decimal },
 }
 
 /// Side of the ledger on which an account kind normally carries its balance.
@@ -141,6 +168,12 @@ impl AccountCode {
     /// distinguishable from the product alone.
     pub const HOLDINGS_CARRYFORWARD: &'static str = "Assets:Holdings:Carryforward";
     pub const LIABILITIES_MARGIN_PAYABLE: &'static str = "Liabilities:MarginPayable";
+    /// Cash earmarked as exchange/broker margin (still the account holder's asset).
+    pub const ASSETS_MARGIN_BLOCKED: &'static str = "Assets:Cash:MarginBlocked";
+    /// Margin Trading Facility funding owed to the broker (principal + accrued interest).
+    pub const LIABILITIES_MTF_PAYABLE: &'static str = "Liabilities:MTFPayable";
+    /// Interest expense on MTF funding.
+    pub const EXPENSES_MTF_INTEREST: &'static str = "Expenses:MTFInterest";
     pub const OPENING_CAPITAL: &'static str = "Equity:OpeningCapital";
     pub const EXPENSES_BROKERAGE: &'static str = "Expenses:Brokerage";
     pub const EXPENSES_TAXES_STT: &'static str = "Expenses:Taxes:STT";
@@ -503,6 +536,9 @@ pub struct DoubleEntryLedger {
     posted_ids: BTreeSet<String>,
     /// Optional cap on retained transactions; `None` = unbounded (default).
     max_transactions: Option<usize>,
+    /// Open margin blocks (block id -> blocked amount), derived from the
+    /// journal by [`Self::post`], so replay/restore rebuilds it.
+    margin_blocks: BTreeMap<String, Money>,
 }
 
 impl DoubleEntryLedger {
@@ -648,6 +684,7 @@ impl DoubleEntryLedger {
         }
 
         self.posted_ids.insert(transaction.id.clone());
+        self.track_margin_block(&transaction);
         self.transactions.push(transaction);
         Ok(())
     }
@@ -778,11 +815,14 @@ impl DoubleEntryLedger {
     /// Cash + Holdings == Opening Capital + Realized PnL - Statutory Charges - Brokerage
     /// - Unitemized Fees
     pub fn verify_accounting_identity(&self) -> Result<(), (Decimal, Decimal)> {
-        let lhs = self.cash_balance() + self.total_holdings_balance();
+        let lhs =
+            self.cash_balance() + self.total_holdings_balance() + self.blocked_margin_amount();
         let rhs = self.opening_capital() + self.realized_pnl()
             - self.statutory_charges()
             - self.brokerage()
-            - self.unitemized_fees();
+            - self.unitemized_fees()
+            + self.mtf_outstanding_amount()
+            - self.mtf_interest_amount();
         if lhs == rhs { Ok(()) } else { Err((lhs, rhs)) }
     }
 

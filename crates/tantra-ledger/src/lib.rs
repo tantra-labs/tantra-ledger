@@ -40,6 +40,6 @@ pub use sizing::{Portfolio, evaluate_risk_budget, evaluate_risk_budget_marked};
 
 // Canonical vocabulary, re-exported so downstream gates import only this crate.
 pub use journal::Transaction as LedgerTransaction;
-pub use journal::{DoubleEntryLedger, LedgerError, Transaction};
+pub use journal::{CollateralBook, DoubleEntryLedger, LedgerError, Pledge, Transaction};
 pub use portfolio::{CorporateActionExt, MatchedLot, TaxLot};
 pub use tantra_core::{AccountId, AlgoId, ClientOrderId, FillReport, TransactionId};
