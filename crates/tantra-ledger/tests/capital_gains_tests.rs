@@ -343,8 +343,5 @@ fn financial_year_parse_rejects_signs_and_leading_zeros() {
         start_year: i32::MAX,
     };
     assert_eq!(edge.end(), None);
-    assert_eq!(
-        edge.label(),
-        format!("{}-{:02}", i32::MAX, (i32::MAX % 100 + 1) % 100)
-    );
+    assert_eq!(edge.label(), "2147483647-48");
 }
