@@ -24,7 +24,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tantra_core::{
     AccountId, AlgoId, ClientOrderId, Currency, FillReport, InstrumentId, Money, OrderSide,
-    OrderStatus, OrderType, Price, Quantity, TimeInForce, TransactionId,
+    OrderStatus, OrderType, OrderVariety, Price, Product, Quantity, TimeInForce, TransactionId,
 };
 use thiserror::Error;
 
@@ -78,6 +78,15 @@ pub struct OrderRecord {
     pub status: OrderStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Product the order was placed under (absent in legacy records).
+    #[serde(default)]
+    pub product: Option<Product>,
+    /// Order variety (absent in legacy records).
+    #[serde(default)]
+    pub variety: Option<OrderVariety>,
+    /// Trigger price for stop orders (absent in legacy records).
+    #[serde(default)]
+    pub trigger_price: Option<Price>,
 }
 
 impl OrderRecord {

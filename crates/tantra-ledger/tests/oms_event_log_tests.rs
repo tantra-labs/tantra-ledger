@@ -51,6 +51,7 @@ fn registered(target: u64) -> OrderLogRecord {
         initial_state: OrderStatus::PendingNew,
         target_quantity: Quantity::from_u64(target),
         at: t0(),
+        spec: None,
     }
 }
 

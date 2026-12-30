@@ -28,6 +28,9 @@ fn order(id: u128, status: OrderStatus) -> OrderRecord {
         status,
         created_at: now,
         updated_at: now,
+        product: None,
+        variety: None,
+        trigger_price: None,
     }
 }
 
@@ -132,4 +135,17 @@ fn default_trait_impl_fails_explicitly_not_silently() {
         r.account_version(&AccountId::new("A1")),
         Err(DomainError::Storage(_))
     ));
+}
+
+#[test]
+fn order_record_without_product_variety_trigger_still_deserializes() {
+    let mut value = serde_json::to_value(order(1, OrderStatus::New)).unwrap();
+    let obj = value.as_object_mut().unwrap();
+    for key in ["product", "variety", "trigger_price"] {
+        assert!(obj.remove(key).is_some(), "{key} serialized");
+    }
+    let old: OrderRecord = serde_json::from_value(value).expect("legacy record parses");
+    assert_eq!(old.product, None);
+    assert_eq!(old.variety, None);
+    assert_eq!(old.trigger_price, None);
 }

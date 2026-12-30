@@ -3,7 +3,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use tantra_core::{Exchange, FillReport, InstrumentId, OrderSide, OrderStatus, Price, Quantity};
 use tantra_ledger::oms::{
-    ClientOrderId, OrderBookSnapshot, OrderError, OrderEvent, OrderStateMachine,
+    ClientOrderId, OrderBookSnapshot, OrderError, OrderEvent, OrderStateMachine, ReplaceDelta,
 };
 use uuid::Uuid;
 
@@ -46,9 +46,7 @@ fn fill(id: &str, qty: u64) -> FillReport {
 }
 
 fn replace(q: u64) -> OrderEvent {
-    OrderEvent::ReplaceRequested {
-        new_quantity: Quantity::from_u64(q),
-    }
+    OrderEvent::ReplaceRequested(ReplaceDelta::quantity(Quantity::from_u64(q)))
 }
 
 fn do_fill(oms: &mut OrderStateMachine, cid: &ClientOrderId, id: &str, qty: u64) {

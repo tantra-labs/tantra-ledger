@@ -58,7 +58,9 @@ use super::OrderError;
 // ———————————————————————————————————————————————————————————————————
 
 /// Stable identifier of a [`BracketOrder`] aggregate.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub struct BracketId(pub String);
 
@@ -153,8 +155,12 @@ pub struct BracketOrder {
     pub bracket_id: BracketId,
     /// The parent entry [`OrderRequest`].
     pub entry: OrderRequest,
-    /// The entry fill once the position is open.
+    /// The aggregate entry fill once the position is open: cumulative quantity
+    /// and quantity-weighted average price across all incremental fills.
     pub entry_fill: Option<FillReport>,
+    /// Fill ids already folded into [`BracketOrder::entry_fill`] (replay dedupe).
+    #[serde(default)]
+    pub entry_fill_ids: Vec<String>,
     /// The stop as planned by the trade plan (immutable reference point).
     pub initial_stop: Price,
     /// The current resting stop price (trails but never widens).
@@ -227,6 +233,7 @@ impl BracketOrder {
             bracket_id,
             entry,
             entry_fill: None,
+            entry_fill_ids: Vec::new(),
             initial_stop,
             resting_stop: initial_stop,
             resting_stop_qty: Quantity::ZERO,
@@ -239,15 +246,22 @@ impl BracketOrder {
         })
     }
 
-    /// Register the entry fill and open the position.
+    /// Register an (incremental) entry fill and open / grow the position.
     ///
-    /// Sets `entry_fill`, `open_qty = fill.quantity` and
-    /// `resting_stop_qty = open_qty`, then journals [`BracketEvent::EntryFilled`].
+    /// Fills accumulate: `entry_fill` is the aggregate (cumulative quantity,
+    /// quantity-weighted average price, summed fee), `open_qty` grows by the
+    /// fill quantity, `resting_stop_qty` follows `open_qty`, and
+    /// `remaining_targets` is resized to the filled fraction of the entry
+    /// quantity (each target rounded down to whole units, the rounding
+    /// remainder on the last target; unchanged once the entry is fully filled).
+    /// A replayed `fill_id` is ignored. One [`BracketEvent::EntryFilled`] is
+    /// journaled per new fill.
     ///
     /// # Errors
-    /// [`OrderError::InvalidBracket`] when the bracket is closed, already
-    /// filled, or the fill quantity does not match the entry order quantity;
-    /// [`OrderError::InvalidParameters`] for a non-positive fill.
+    /// [`OrderError::InvalidBracket`] when the bracket is closed, the fill would
+    /// push the cumulative quantity past the entry quantity, or fee / price
+    /// aggregation fails; [`OrderError::InvalidParameters`] for a non-positive
+    /// fill.
     pub fn on_entry_fill(
         &mut self,
         fill: &FillReport,
@@ -256,31 +270,97 @@ impl BracketOrder {
         if self.closed {
             return Err(OrderError::InvalidBracket("bracket is closed".to_string()));
         }
-        if self.entry_fill.is_some() {
-            return Err(OrderError::InvalidBracket(
-                "entry already filled".to_string(),
-            ));
+        if self.entry_fill_ids.contains(&fill.fill_id) {
+            return Ok(());
         }
         if !fill.quantity.is_positive() {
             return Err(OrderError::InvalidParameters);
         }
-        if fill.quantity != self.entry.quantity {
+        let agg_err = |what: &str| OrderError::InvalidBracket(format!("entry fill {what}"));
+        let (prev_qty, prev_price) = self
+            .entry_fill
+            .as_ref()
+            .map_or((Decimal::ZERO, Decimal::ZERO), |f| {
+                (f.quantity.value(), f.price.value())
+            });
+        let cumulative = prev_qty + fill.quantity.value();
+        if cumulative > self.entry.quantity.value() {
             return Err(OrderError::InvalidBracket(format!(
-                "entry fill quantity {fill_qty} must match the entry order quantity {entry_qty}",
-                fill_qty = fill.quantity,
+                "entry fill cumulative quantity {cumulative} exceeds the entry order quantity {entry_qty}",
                 entry_qty = self.entry.quantity
             )));
         }
+        let cum_qty = Quantity::try_new(cumulative).map_err(|_| agg_err("quantity invalid"))?;
+        let avg = prev_price
+            .checked_mul(prev_qty)
+            .and_then(|n| {
+                fill.price
+                    .value()
+                    .checked_mul(fill.quantity.value())
+                    .and_then(|m| n.checked_add(m))
+            })
+            .and_then(|n| n.checked_div(cumulative))
+            .ok_or_else(|| agg_err("average price overflow"))?;
+        let avg = Price::try_new(avg).map_err(|_| agg_err("average price invalid"))?;
+        let aggregate = match &self.entry_fill {
+            None => FillReport {
+                price: avg,
+                quantity: cum_qty,
+                ..fill.clone()
+            },
+            Some(prev) => FillReport {
+                price: avg,
+                quantity: cum_qty,
+                fee: prev
+                    .fee
+                    .checked_add(fill.fee)
+                    .map_err(|_| agg_err("fee currency mismatch"))?,
+                fee_breakdown: None,
+                timestamp: fill.timestamp.max(prev.timestamp),
+                ..prev.clone()
+            },
+        };
+        let open = Quantity::try_new(self.open_qty.value() + fill.quantity.value())
+            .map_err(|_| agg_err("open quantity invalid"))?;
 
-        self.entry_fill = Some(fill.clone());
-        self.open_qty = fill.quantity;
-        self.resting_stop_qty = fill.quantity;
+        self.entry_fill = Some(aggregate);
+        self.entry_fill_ids.push(fill.fill_id.clone());
+        self.open_qty = open;
+        self.resting_stop_qty = open;
+        self.resize_targets(cumulative);
         self.events.push(BracketEvent::EntryFilled {
             price: fill.price,
             qty: fill.quantity,
             ts: now,
         });
         Ok(())
+    }
+
+    /// Resize the not-yet-exited target ladder to the filled fraction.
+    fn resize_targets(&mut self, cumulative: Decimal) {
+        let entry_qty = self.entry.quantity.value();
+        let kept = self.remaining_targets.len().min(self.targets.len());
+        let mut scaled = self.targets.clone();
+        if cumulative < entry_qty && entry_qty > Decimal::ZERO {
+            let planned: Decimal = self.targets.iter().map(|t| t.qty.value()).sum();
+            let mut sum = Decimal::ZERO;
+            for t in &mut scaled {
+                let q = (t.qty.value() * cumulative / entry_qty).floor();
+                sum += q;
+                t.qty = Quantity::try_new(q).unwrap_or(Quantity::ZERO);
+            }
+            let want = (planned * cumulative / entry_qty).floor();
+            if let Some(last) = scaled.last_mut() {
+                let q = last.qty.value() + (want - sum).max(Decimal::ZERO);
+                last.qty = Quantity::try_new(q).unwrap_or(Quantity::ZERO);
+            }
+        }
+        let skip = scaled.len() - kept;
+        self.remaining_targets = scaled
+            .into_iter()
+            .skip(skip)
+            .filter(|t| t.qty.is_positive())
+            .collect();
     }
 
     /// Modify the resting stop price and/or quantity.
@@ -416,8 +496,7 @@ impl BracketOrder {
 
     /// Dispatch an execution fill to the correct bracket leg.
     ///
-    /// - A fill matching the entry (same client order id **and** the entry
-    ///   quantity) routes to [`BracketOrder::on_entry_fill`].
+    /// - A fill of the entry order (same client order id) routes to [`BracketOrder::on_entry_fill`].
     /// - A fill matching a remaining target leg (by quantity) routes to
     ///   [`BracketOrder::on_partial_exit`]; if that leaves `open_qty == 0` the
     ///   bracket is marked closed with the sum of all partial-exit PnL.
@@ -434,9 +513,7 @@ impl BracketOrder {
         if self.closed {
             return Ok(());
         }
-        if fill.client_order_id == self.entry.client_order_id
-            && fill.quantity == self.entry.quantity
-        {
+        if fill.client_order_id == self.entry.client_order_id {
             return self.on_entry_fill(fill, now);
         }
         if self

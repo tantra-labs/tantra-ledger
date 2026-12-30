@@ -38,9 +38,11 @@ use thiserror::Error;
 use uuid::Uuid;
 
 mod bracket;
+mod spec;
 mod trade_manager;
 
 pub use bracket::{BracketEvent, BracketId, BracketOrder, BracketView};
+pub use spec::{OrderSpec, ReplaceDelta};
 pub use trade_manager::{
     ActiveTarget, ActiveTargetKind, TradeAction, TradeManager, TradeManagerEvent, TradeSnapshot,
 };
@@ -306,6 +308,8 @@ pub struct OrderEntry {
     total_fees: Money,
     total_commission: Money,
     exec_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spec: Option<OrderSpec>,
 }
 
 /// Result of [`OrderStateMachine::process_fill`].
@@ -357,11 +361,11 @@ pub enum OrderEvent {
     Expire,
     /// A quantity amend was sent to the broker; state is unchanged and fills
     /// stay accepted. Replaces any earlier pending replace.
-    ReplaceRequested {
-        /// Requested new total order quantity (must exceed the filled quantity).
-        new_quantity: Quantity,
-    },
-    /// Broker confirmed the pending replace; the target quantity changes.
+    ///
+    /// Carries the full [`ReplaceDelta`]; legacy payloads with only
+    /// `new_quantity` still parse.
+    ReplaceRequested(ReplaceDelta),
+    /// Broker confirmed the pending replace; the whole delta applies atomically.
     ReplaceAcked,
     /// Broker refused the pending replace; the order is unchanged.
     ReplaceRejected,
@@ -388,6 +392,9 @@ pub enum OrderLogRecord {
         target_quantity: Quantity,
         /// Registration time.
         at: DateTime<Utc>,
+        /// Order specification (absent in legacy logs).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spec: Option<OrderSpec>,
     },
     /// A lifecycle event was applied.
     Applied {
@@ -401,7 +408,10 @@ pub enum OrderLogRecord {
 }
 
 /// Current [`OrderBookSnapshot`] schema version.
-pub const OMS_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const OMS_SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+
+/// Oldest [`OrderBookSnapshot`] schema version [`OrderStateMachine::restore`] accepts.
+pub const OMS_SNAPSHOT_MIN_SCHEMA_VERSION: u32 = 1;
 
 /// Serializable point-in-time image of the order book (distinct from the
 /// metrics-only [`OmsSnapshot`]).
@@ -413,9 +423,16 @@ pub struct OrderBookSnapshot {
     pub orders: Vec<OrderEntry>,
     /// Orders with a pending cancel request.
     pub cancel_requested: Vec<ClientOrderId>,
-    /// Orders with a pending replace and the requested new quantity.
+    /// Legacy (v1) pending quantity replaces; v2 writes this empty and uses
+    /// [`OrderBookSnapshot::pending_modify`].
     #[serde(default)]
     pub pending_replace: Vec<(ClientOrderId, Quantity)>,
+    /// Orders with a pending full replace and its delta.
+    #[serde(default)]
+    pub pending_modify: Vec<(ClientOrderId, ReplaceDelta)>,
+    /// Attached bracket aggregates.
+    #[serde(default)]
+    pub brackets: Vec<BracketOrder>,
 }
 
 /// Errors from snapshot restore and event-log replay.
@@ -451,6 +468,9 @@ pub struct Transition {
     pub to: OrderStatus,
     /// Fill accounting outcome; `Some` only for [`OrderEvent::Fill`].
     pub fill: Option<FillOutcome>,
+    /// Error from routing an entry fill into an attached bracket. The order's
+    /// own fill accounting is already committed when this is `Some`.
+    pub bracket_error: Option<OrderError>,
 }
 
 /// Raw field set used to rebuild an [`OrderEntry`] from persisted state via
@@ -481,6 +501,9 @@ pub struct OrderEntryParts {
     pub total_commission: Money,
     /// See [`OrderEntry::exec_ids`].
     pub exec_ids: BTreeSet<String>,
+    /// See [`OrderEntry::spec`]; absent in legacy payloads.
+    #[serde(default)]
+    pub spec: Option<OrderSpec>,
 }
 
 impl TryFrom<OrderEntryParts> for OrderEntry {
@@ -516,6 +539,7 @@ impl OrderEntry {
             total_fees: parts.total_fees,
             total_commission: parts.total_commission,
             exec_ids: parts.exec_ids,
+            spec: parts.spec,
         };
         entry.validate()?;
         Ok(entry)
@@ -663,7 +687,44 @@ impl OrderEntry {
             total_fees: Money::zero_inr(),
             total_commission: Money::zero_inr(),
             exec_ids: BTreeSet::new(),
+            spec: None,
         }
+    }
+
+    /// Attach the order specification.
+    #[must_use]
+    pub fn with_spec(mut self, spec: OrderSpec) -> Self {
+        self.spec = Some(spec);
+        self
+    }
+
+    /// The order specification (`None` only for legacy restored entries).
+    #[must_use]
+    pub fn spec(&self) -> Option<&OrderSpec> {
+        self.spec.as_ref()
+    }
+
+    /// Validate `delta` against the entry's current state and return the
+    /// resulting target quantity and (when the spec is known) spec.
+    fn validated_spec(
+        &self,
+        delta: &ReplaceDelta,
+    ) -> Result<(Quantity, Option<OrderSpec>), OrderError> {
+        let target = delta.new_quantity.unwrap_or(self.target_quantity);
+        if target.value() <= self.filled_quantity.value() {
+            return Err(OrderError::InvalidParameters);
+        }
+        if let Some(d) = delta.new_disclosed_qty
+            && (d.value() <= Decimal::ZERO || d.value() > target.value())
+        {
+            return Err(OrderError::InvalidParameters);
+        }
+        let spec = self
+            .spec
+            .as_ref()
+            .map(|s| s.with_delta(delta))
+            .transpose()?;
+        Ok((target, spec))
     }
 
     /// Quantity still pending execution.
@@ -707,7 +768,9 @@ pub struct OrderStateMachine {
     orders: BTreeMap<ClientOrderId, OrderEntry>,
     /// Orders with a cancel request awaiting broker confirmation.
     cancel_requested: BTreeSet<ClientOrderId>,
-    pending_replace: BTreeMap<ClientOrderId, Quantity>,
+    pending_replace: BTreeMap<ClientOrderId, ReplaceDelta>,
+    /// Attached bracket aggregates keyed by id.
+    brackets: BTreeMap<BracketId, BracketOrder>,
     /// Incrementally maintained aggregates behind [`OrderStateMachine::snapshot`].
     counters: Counters,
     /// Ids evicted by [`OrderStateMachine::archive_terminal`], oldest first.
@@ -770,7 +833,13 @@ impl OrderStateMachine {
             schema_version: OMS_SNAPSHOT_SCHEMA_VERSION,
             orders: self.orders.values().cloned().collect(),
             cancel_requested: self.cancel_requested.iter().copied().collect(),
-            pending_replace: self.pending_replace.iter().map(|(k, v)| (*k, *v)).collect(),
+            pending_replace: Vec::new(),
+            pending_modify: self
+                .pending_replace
+                .iter()
+                .map(|(k, v)| (*k, v.clone()))
+                .collect(),
+            brackets: self.brackets.values().cloned().collect(),
         }
     }
 
@@ -781,7 +850,9 @@ impl OrderStateMachine {
     /// [`OrderLogError::Invalid`] for duplicate ids, overfilled entries, or a
     /// cancel request on an unknown or terminal order.
     pub fn restore(snapshot: OrderBookSnapshot) -> Result<Self, OrderLogError> {
-        if snapshot.schema_version != OMS_SNAPSHOT_SCHEMA_VERSION {
+        if !(OMS_SNAPSHOT_MIN_SCHEMA_VERSION..=OMS_SNAPSHOT_SCHEMA_VERSION)
+            .contains(&snapshot.schema_version)
+        {
             return Err(OrderLogError::UnsupportedSchemaVersion {
                 found: snapshot.schema_version,
                 supported: OMS_SNAPSHOT_SCHEMA_VERSION,
@@ -814,9 +885,20 @@ impl OrderStateMachine {
             }
         }
         let mut pending_replace = BTreeMap::new();
-        for (id, qty) in snapshot.pending_replace {
+        let legacy = snapshot
+            .pending_replace
+            .into_iter()
+            .map(|(id, qty)| (id, ReplaceDelta::quantity(qty)));
+        for (id, delta) in legacy.chain(snapshot.pending_modify) {
             if orders.get(&id).is_some_and(|e| !e.is_terminal()) {
-                pending_replace.insert(id, qty);
+                pending_replace.insert(id, delta);
+            }
+        }
+        let mut brackets = BTreeMap::new();
+        for bracket in snapshot.brackets {
+            let id = bracket.bracket_id.clone();
+            if brackets.insert(id.clone(), bracket).is_some() {
+                return Err(OrderLogError::Invalid(format!("duplicate bracket id {id}")));
             }
         }
         let counters = Counters::from_orders(&orders);
@@ -824,6 +906,7 @@ impl OrderStateMachine {
             orders,
             cancel_requested,
             pending_replace,
+            brackets,
             counters,
             archived_order: VecDeque::new(),
             archived_ids: BTreeSet::new(),
@@ -864,16 +947,19 @@ impl OrderStateMachine {
                 initial_state,
                 target_quantity,
                 at,
-            } => self
-                .register_request_ids(
+                spec,
+            } => {
+                let mut entry = OrderEntry::new(
                     *client_order_id,
                     *client_order_uuid,
                     order_id.clone(),
                     *initial_state,
                     *target_quantity,
                     *at,
-                )
-                .map_err(|e| e.to_string()),
+                );
+                entry.spec.clone_from(spec);
+                self.register_order(entry).map_err(|e| e.to_string())
+            }
             OrderLogRecord::Applied {
                 client_order_id,
                 event,
@@ -904,6 +990,7 @@ impl OrderStateMachine {
             .get_state(client_order_id)
             .ok_or(OrderError::OrderNotFound(*client_order_id))?;
         let mut fill = None;
+        let mut bracket_error = None;
         match event {
             OrderEvent::Ack => {
                 self.acknowledge_order(client_order_id, now)?;
@@ -915,15 +1002,19 @@ impl OrderStateMachine {
                 if report.client_order_id != *client_order_id {
                     return Err(OrderError::InvalidParameters);
                 }
-                fill = Some(self.process_fill(report.as_ref(), now)?);
+                let outcome = self.process_fill(report.as_ref(), now)?;
+                if !matches!(outcome, FillOutcome::Duplicate { .. }) {
+                    bracket_error = self.route_entry_fill(report.as_ref(), now).err();
+                }
+                fill = Some(outcome);
             }
             OrderEvent::CancelRequested => self.request_cancel(client_order_id, now)?,
             OrderEvent::CancelAcked => {
                 self.cancel_acked(client_order_id, now)?;
             }
             OrderEvent::CancelRejected => self.cancel_rejected(client_order_id)?,
-            OrderEvent::ReplaceRequested { new_quantity } => {
-                self.request_replace(client_order_id, *new_quantity)?;
+            OrderEvent::ReplaceRequested(delta) => {
+                self.request_modify(client_order_id, delta.clone())?;
             }
             OrderEvent::ReplaceAcked => self.replace_acked(client_order_id, now)?,
             OrderEvent::ReplaceRejected => self.replace_rejected(client_order_id)?,
@@ -932,7 +1023,12 @@ impl OrderStateMachine {
             }
         }
         let to = self.get_state(client_order_id).unwrap_or(from);
-        Ok(Transition { from, to, fill })
+        Ok(Transition {
+            from,
+            to,
+            fill,
+            bracket_error,
+        })
     }
 
     /// Create a new order state machine.
@@ -942,6 +1038,7 @@ impl OrderStateMachine {
             orders: BTreeMap::new(),
             cancel_requested: BTreeSet::new(),
             pending_replace: BTreeMap::new(),
+            brackets: BTreeMap::new(),
             counters: Counters::zero(),
             archived_order: VecDeque::new(),
             archived_ids: BTreeSet::new(),
@@ -1021,7 +1118,7 @@ impl OrderStateMachine {
             total_cancelled: c.total_cancelled,
             total_commission: Money::inr(c.total_commission),
             total_fees: Money::inr(c.total_fees),
-            open_brackets: Vec::new(),
+            open_brackets: self.open_bracket_views(),
         }
     }
 
@@ -1148,15 +1245,16 @@ impl OrderStateMachine {
         let client_order_uuid = request.client_order_id.as_uuid();
         let client_order_id = ClientOrderId::from_uuid(client_order_uuid);
         let order_id = platform_order_id(client_order_uuid);
-        self.register_request_ids(
+        let entry = OrderEntry::new(
             client_order_id,
             client_order_uuid,
-            order_id.clone(),
+            order_id,
             OrderStatus::PendingNew,
             request.quantity,
             now,
         )
-        .map_err(|e| match e {
+        .with_spec(OrderSpec::from(request));
+        self.register_order(entry).map_err(|e| match e {
             TransitionError::DuplicateClientOrderId { client_order_id } => {
                 OrderError::DuplicateClientOrderId(client_order_id)
             }
@@ -1203,7 +1301,7 @@ impl OrderStateMachine {
             total_cancelled: self.counters.total_cancelled,
             total_commission: Money::inr(self.counters.total_commission),
             total_fees: Money::inr(self.counters.total_fees),
-            open_brackets: Vec::new(),
+            open_brackets: self.open_bracket_views(),
         }
     }
 
@@ -1283,19 +1381,34 @@ impl OrderStateMachine {
         Ok(())
     }
 
-    /// Record that a quantity amend was sent to the broker. The order state
-    /// does not change and fills keep applying. Replaces any earlier pending
-    /// replace.
+    /// Record that a quantity amend was sent to the broker. Compatibility
+    /// wrapper over [`OrderStateMachine::request_modify`].
     ///
     /// # Errors
-    /// [`OrderError::OrderNotFound`] when unknown,
-    /// [`OrderError::OrderNotActive`] when terminal,
-    /// [`OrderError::InvalidParameters`] unless `new_quantity` exceeds the
-    /// filled quantity.
+    /// See [`OrderStateMachine::request_modify`].
     pub fn request_replace(
         &mut self,
         client_order_id: &ClientOrderId,
         new_quantity: Quantity,
+    ) -> Result<(), OrderError> {
+        self.request_modify(client_order_id, ReplaceDelta::quantity(new_quantity))
+    }
+
+    /// Record that a full amend (quantity, price, trigger, type, disclosed
+    /// quantity, tif) was sent to the broker. The order state does not change
+    /// and fills keep applying. Replaces any earlier pending replace.
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when unknown,
+    /// [`OrderError::OrderNotActive`] when terminal,
+    /// [`OrderError::InvalidParameters`] for an empty delta, a new quantity
+    /// not above the filled quantity, a disclosed quantity that is zero or
+    /// above the effective quantity, or a price / trigger that does not fit
+    /// the effective order type (when the entry's spec is known).
+    pub fn request_modify(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        delta: ReplaceDelta,
     ) -> Result<(), OrderError> {
         let entry = self
             .orders
@@ -1307,21 +1420,22 @@ impl OrderStateMachine {
                 status: entry.state,
             });
         }
-        if new_quantity.value() <= entry.filled_quantity.value() {
+        if delta.is_empty() {
             return Err(OrderError::InvalidParameters);
         }
-        self.pending_replace.insert(*client_order_id, new_quantity);
+        entry.validated_spec(&delta)?;
+        self.pending_replace.insert(*client_order_id, delta);
         Ok(())
     }
 
-    /// Broker confirmed the pending replace: the target quantity becomes the
-    /// requested one.
+    /// Broker confirmed the pending replace: the whole delta (target quantity
+    /// and spec fields) applies atomically.
     ///
     /// # Errors
     /// [`OrderError::OrderNotFound`] when unknown,
     /// [`OrderError::InvalidParameters`] without a pending replace, or when
-    /// late fills now reach the requested quantity (the pending replace is
-    /// cleared).
+    /// late fills now invalidate the delta (the pending replace is cleared and
+    /// nothing is applied).
     pub fn replace_acked(
         &mut self,
         client_order_id: &ClientOrderId,
@@ -1330,7 +1444,7 @@ impl OrderStateMachine {
         if !self.orders.contains_key(client_order_id) {
             return Err(OrderError::OrderNotFound(*client_order_id));
         }
-        let new_quantity = self
+        let delta = self
             .pending_replace
             .remove(client_order_id)
             .ok_or(OrderError::InvalidParameters)?;
@@ -1338,10 +1452,11 @@ impl OrderStateMachine {
             .orders
             .get_mut(client_order_id)
             .ok_or(OrderError::OrderNotFound(*client_order_id))?;
-        if new_quantity.value() <= entry.filled_quantity.value() {
-            return Err(OrderError::InvalidParameters);
+        let (target, spec) = entry.validated_spec(&delta)?;
+        entry.target_quantity = target;
+        if spec.is_some() {
+            entry.spec = spec;
         }
-        entry.target_quantity = new_quantity;
         entry.touch(now);
         Ok(())
     }
@@ -1368,7 +1483,80 @@ impl OrderStateMachine {
     /// The requested new quantity of a pending replace, if any.
     #[must_use]
     pub fn pending_replace_quantity(&self, client_order_id: &ClientOrderId) -> Option<Quantity> {
-        self.pending_replace.get(client_order_id).copied()
+        self.pending_replace
+            .get(client_order_id)
+            .and_then(|d| d.new_quantity)
+    }
+
+    /// The full pending replace delta, if any.
+    #[must_use]
+    pub fn pending_modify(&self, client_order_id: &ClientOrderId) -> Option<&ReplaceDelta> {
+        self.pending_replace.get(client_order_id)
+    }
+
+    /// Attach a bracket aggregate to a tracked, still-unfilled entry order.
+    /// Entry fills for that order are then routed into the bracket by
+    /// [`OrderStateMachine::apply`].
+    ///
+    /// # Errors
+    /// [`OrderError::OrderNotFound`] when the bracket's entry order is not
+    /// tracked; [`OrderError::InvalidBracket`] for a duplicate bracket id, a
+    /// second bracket on the same entry, or an entry that already has fills the
+    /// bracket has not seen.
+    pub fn attach_bracket(&mut self, bracket: BracketOrder) -> Result<(), OrderError> {
+        let cid = bracket.entry.client_order_id;
+        let entry = self
+            .orders
+            .get(&cid)
+            .ok_or(OrderError::OrderNotFound(cid))?;
+        if self.brackets.contains_key(&bracket.bracket_id)
+            || self
+                .brackets
+                .values()
+                .any(|b| b.entry.client_order_id == cid)
+        {
+            return Err(OrderError::InvalidBracket(format!(
+                "bracket already attached for {cid}"
+            )));
+        }
+        if bracket.entry_fill.is_none() && entry.filled_quantity.value() > Decimal::ZERO {
+            return Err(OrderError::InvalidBracket(format!(
+                "entry order {cid} already has fills; attach the bracket before fills"
+            )));
+        }
+        self.brackets.insert(bracket.bracket_id.clone(), bracket);
+        Ok(())
+    }
+
+    /// Borrow an attached bracket.
+    #[must_use]
+    pub fn bracket(&self, id: &BracketId) -> Option<&BracketOrder> {
+        self.brackets.get(id)
+    }
+
+    fn open_bracket_views(&self) -> Vec<BracketView> {
+        self.brackets
+            .values()
+            .filter(|b| !b.is_closed())
+            .map(BracketOrder::view)
+            .collect()
+    }
+
+    /// Route an applied entry-order fill into its bracket (if any). Fill
+    /// replays are safe: the bracket dedupes by fill id.
+    fn route_entry_fill(
+        &mut self,
+        fill: &FillReport,
+        now: DateTime<Utc>,
+    ) -> Result<(), OrderError> {
+        match self
+            .brackets
+            .values_mut()
+            .find(|b| b.entry.client_order_id == fill.client_order_id)
+        {
+            Some(bracket) => bracket.on_entry_fill(fill, now),
+            None => Ok(()),
+        }
     }
 
     /// Apply a validity expiry (day / IOC remainder): move an active order to

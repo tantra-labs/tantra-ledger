@@ -544,7 +544,7 @@ fn test_apply_fill_to_bracket_closes_on_final_target_leg() {
 // ————————————————————————————————————————————————————————————
 
 #[test]
-fn test_duplicate_entry_fill_rejected() {
+fn test_duplicate_entry_fill_ignored() {
     let mut bracket = long_bracket();
     bracket
         .on_entry_fill(
@@ -553,26 +553,25 @@ fn test_duplicate_entry_fill_rejected() {
         )
         .expect("entry fill ok");
 
-    let err = bracket
+    bracket
         .on_entry_fill(
             &fill(fixed_uuid(1), "1000", 300, OrderSide::Buy, t2()),
             t2(),
         )
-        .expect_err("duplicate entry fill rejected");
-    assert!(matches!(err, OrderError::InvalidBracket(_)));
+        .expect("replayed fill id is ignored");
     assert_eq!(bracket.open_qty(), Quantity::from_u64(300));
     assert_eq!(bracket.events().len(), 1); // no double-counted EntryFilled event
 }
 
 #[test]
-fn test_entry_fill_quantity_mismatch_rejected() {
+fn test_entry_overfill_rejected() {
     let mut bracket = long_bracket();
     let err = bracket
         .on_entry_fill(
-            &fill(fixed_uuid(1), "1000", 299, OrderSide::Buy, t1()),
+            &fill(fixed_uuid(1), "1000", 301, OrderSide::Buy, t1()),
             t1(),
         )
-        .expect_err("mismatched entry qty rejected");
+        .expect_err("overfill rejected");
     assert!(matches!(err, OrderError::InvalidBracket(_)));
     assert_eq!(bracket.open_qty(), Quantity::ZERO);
 }

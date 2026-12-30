@@ -187,6 +187,7 @@ fn test_cancel_terminal_order_rejected() {
         total_fees: Money::zero_inr(),
         total_commission: Money::zero_inr(),
         exec_ids: std::collections::BTreeSet::new(),
+        spec: None,
     })
     .expect("consistent filled entry");
     oms.register_order(filled).expect("register ok");

@@ -61,6 +61,9 @@ fn test_order_repository_lifecycle() {
         status: OrderStatus::PartiallyFilled,
         created_at: now,
         updated_at: now,
+        product: None,
+        variety: None,
+        trigger_price: None,
     };
 
     // Save order

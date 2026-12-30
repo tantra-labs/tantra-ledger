@@ -29,6 +29,7 @@ fn parts(state: OrderStatus, target: u64, filled: u64) -> OrderEntryParts {
         total_fees: Money::zero_inr(),
         total_commission: Money::zero_inr(),
         exec_ids: BTreeSet::new(),
+        spec: None,
     }
 }
 
