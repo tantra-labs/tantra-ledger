@@ -2,6 +2,7 @@
 
 use chrono::NaiveDate;
 use tantra_core::{AccountId, Exchange, InstrumentId, PositionSide, Price, Quantity};
+use tantra_ledger::portfolio::CorporateActionExt;
 use tantra_ledger::portfolio::{AccountState, CorporateAction};
 
 fn d(day: u32) -> NaiveDate {

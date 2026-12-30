@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use tantra_core::{
     AccountId, Currency, Exchange, InstrumentId, Money, PositionSide, Price, Quantity,
 };
+use tantra_ledger::portfolio::CorporateActionExt;
 use tantra_ledger::portfolio::{
     AccountState, ActionId, CORPORATE_ACTION_WIRE_VERSION, CorporateAction, HeldPosition, TaxLot,
     apply_corporate_actions_to_account,

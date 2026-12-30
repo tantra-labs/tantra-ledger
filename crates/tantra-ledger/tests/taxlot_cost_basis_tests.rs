@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use tantra_core::{
     AccountId, Currency, Exchange, InstrumentId, Money, PositionSide, Price, Quantity,
 };
+use tantra_ledger::portfolio::CorporateActionExt;
 use tantra_ledger::portfolio::{
     AccountState, CorporateAction, TaxLot, adjust_lot_for_demerger, adjust_lot_for_split,
     reduce_lot_for_demerger,
