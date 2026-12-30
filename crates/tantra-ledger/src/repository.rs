@@ -17,6 +17,7 @@
 //! zero-I/O semantics; no persistence driver (`sqlx` et al.) leaks in here.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::portfolio::{AccountState, LotFill, MatchedLot, TaxLot};
 use chrono::{DateTime, Utc};
@@ -149,7 +150,7 @@ pub trait OrderRepository: Send + Sync {
     fn get_order(&self, id: &ClientOrderId) -> Result<Option<OrderRecord>, DomainError>;
 
     /// Save or update an order record idempotently.
-    fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError>;
+    fn save_order(&self, record: &OrderRecord) -> Result<(), DomainError>;
 
     /// Current [`RecordVersion`] of an order (`0` when absent). Repositories
     /// without optimistic concurrency return `DomainError::Storage`.
@@ -162,7 +163,7 @@ pub trait OrderRepository: Send + Sync {
     /// untouched. Repositories without optimistic concurrency fail explicitly
     /// with `DomainError::Storage` (never silently degrade to a blind write).
     fn save_order_expecting(
-        &mut self,
+        &self,
         _record: &OrderRecord,
         _expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
@@ -179,7 +180,7 @@ pub trait AccountRepository: Send + Sync {
     fn get_account(&self, id: &AccountId) -> Result<Option<AccountRecord>, DomainError>;
 
     /// Save or update an account record idempotently.
-    fn save_account(&mut self, account: &AccountRecord) -> Result<(), DomainError>;
+    fn save_account(&self, account: &AccountRecord) -> Result<(), DomainError>;
 
     /// Current [`RecordVersion`] of an account (`0` when absent).
     fn account_version(&self, _id: &AccountId) -> Result<RecordVersion, DomainError> {
@@ -188,7 +189,7 @@ pub trait AccountRepository: Send + Sync {
 
     /// Version-checked save; see [`OrderRepository::save_order_expecting`].
     fn save_account_expecting(
-        &mut self,
+        &self,
         _account: &AccountRecord,
         _expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
@@ -206,33 +207,72 @@ pub trait PositionRepository: Send + Sync {
     fn get_positions(&self, account_id: &AccountId) -> Result<Vec<PositionRecord>, DomainError>;
 
     /// Save a new cost-basis lot for an account.
-    fn save_lot(&mut self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError>;
+    fn save_lot(&self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError>;
 
     /// Match an incoming fill report against open tax lots using strict FIFO
     /// matching, returning the per-lot realized details.
     ///
     /// The account ID is read from the fill report's `account_id` field.
-    fn match_lots(&mut self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError>;
+    fn match_lots(&self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError>;
 }
 
 /// Pure domain repository managing immutable double-entry ledger transactions and balances.
 pub trait LedgerRepository: Send + Sync {
-    /// Post a balanced journal transaction to the general ledger.
-    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError>;
+    /// Post a balanced journal transaction to the general ledger of `account`.
+    fn post_entry(
+        &self,
+        account: &AccountId,
+        tx: &Transaction,
+    ) -> Result<TransactionId, DomainError>;
 
-    /// Retrieve the current instantaneous balance of a specific ledger account code.
-    fn get_balance(&self, account: &AccountCode) -> Result<Money, DomainError>;
+    /// Retrieve the current instantaneous balance of a ledger account code
+    /// within one trading account (balances never leak across accounts).
+    fn get_balance(&self, account: &AccountId, code: &AccountCode) -> Result<Money, DomainError>;
 }
 
 // ——————————————————————————————————————————————————————————————————————————
 // In-Memory Reference / Mock Implementations
 // ——————————————————————————————————————————————————————————————————————————
 
-/// Thread-safe in-memory order repository for pure domain simulation and tests.
-#[derive(Debug, Clone, Default)]
+fn poisoned<T>(_: PoisonError<T>) -> DomainError {
+    DomainError::Storage("in-memory repository lock poisoned".into())
+}
+
+fn read<T>(lock: &RwLock<T>) -> Result<RwLockReadGuard<'_, T>, DomainError> {
+    lock.read().map_err(poisoned)
+}
+
+fn write<T>(lock: &RwLock<T>) -> Result<RwLockWriteGuard<'_, T>, DomainError> {
+    lock.write().map_err(poisoned)
+}
+
+fn clone_locked<T: Clone>(lock: &RwLock<T>) -> RwLock<T> {
+    RwLock::new(lock.read().unwrap_or_else(PoisonError::into_inner).clone())
+}
+
+// ——————————————————————————————————————————————————————————————————————————
+// In-Memory Reference / Mock Implementations
+// ——————————————————————————————————————————————————————————————————————————
+
+/// Thread-safe in-memory order repository (interior `RwLock`; shareable as
+/// `Arc<dyn OrderRepository>`) for pure domain simulation and tests.
+#[derive(Debug, Default)]
 pub struct InMemoryOrderRepository {
+    inner: RwLock<OrderStore>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct OrderStore {
     orders: HashMap<ClientOrderId, OrderRecord>,
     versions: HashMap<ClientOrderId, RecordVersion>,
+}
+
+impl Clone for InMemoryOrderRepository {
+    fn clone(&self) -> Self {
+        Self {
+            inner: clone_locked(&self.inner),
+        }
+    }
 }
 
 impl InMemoryOrderRepository {
@@ -241,39 +281,51 @@ impl InMemoryOrderRepository {
     }
 }
 
-impl OrderRepository for InMemoryOrderRepository {
-    fn get_order(&self, id: &ClientOrderId) -> Result<Option<OrderRecord>, DomainError> {
-        Ok(self.orders.get(id).cloned())
-    }
-
-    fn save_order(&mut self, record: &OrderRecord) -> Result<(), DomainError> {
+impl OrderStore {
+    fn save(&mut self, record: &OrderRecord) {
         self.orders.insert(record.client_order_id, record.clone());
         *self.versions.entry(record.client_order_id).or_insert(0) += 1;
+    }
+}
+
+impl OrderRepository for InMemoryOrderRepository {
+    fn get_order(&self, id: &ClientOrderId) -> Result<Option<OrderRecord>, DomainError> {
+        Ok(read(&self.inner)?.orders.get(id).cloned())
+    }
+
+    fn save_order(&self, record: &OrderRecord) -> Result<(), DomainError> {
+        write(&self.inner)?.save(record);
         Ok(())
     }
 
     fn order_version(&self, id: &ClientOrderId) -> Result<RecordVersion, DomainError> {
-        Ok(self.versions.get(id).copied().unwrap_or(0))
+        Ok(read(&self.inner)?.versions.get(id).copied().unwrap_or(0))
     }
 
     fn save_order_expecting(
-        &mut self,
+        &self,
         record: &OrderRecord,
         expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
-        let current = self.order_version(&record.client_order_id)?;
+        let mut store = write(&self.inner)?;
+        let current = store
+            .versions
+            .get(&record.client_order_id)
+            .copied()
+            .unwrap_or(0);
         check_expected(
             &format!("order {}", record.client_order_id),
             current,
             expected_version,
         )?;
-        self.save_order(record)?;
-        self.order_version(&record.client_order_id)
+        store.save(record);
+        Ok(current + 1)
     }
 
     fn list_active_orders(&self, algo_id: &AlgoId) -> Result<Vec<OrderRecord>, DomainError> {
+        let store = read(&self.inner)?;
         let mut active = Vec::new();
-        for order in self.orders.values() {
+        for order in store.orders.values() {
             if order.is_active() && order.algo_id.as_ref() == Some(algo_id) {
                 active.push(order.clone());
             }
@@ -283,11 +335,24 @@ impl OrderRepository for InMemoryOrderRepository {
     }
 }
 
-/// In-memory account repository for simulation and tests.
-#[derive(Debug, Clone, Default)]
+/// In-memory account repository for simulation and tests (interior `RwLock`).
+#[derive(Debug, Default)]
 pub struct InMemoryAccountRepository {
+    inner: RwLock<AccountStore>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct AccountStore {
     accounts: HashMap<AccountId, AccountRecord>,
     versions: HashMap<AccountId, RecordVersion>,
+}
+
+impl Clone for InMemoryAccountRepository {
+    fn clone(&self) -> Self {
+        Self {
+            inner: clone_locked(&self.inner),
+        }
+    }
 }
 
 impl InMemoryAccountRepository {
@@ -296,39 +361,50 @@ impl InMemoryAccountRepository {
     }
 }
 
-impl AccountRepository for InMemoryAccountRepository {
-    fn get_account(&self, id: &AccountId) -> Result<Option<AccountRecord>, DomainError> {
-        Ok(self.accounts.get(id).cloned())
-    }
-
-    fn save_account(&mut self, account: &AccountRecord) -> Result<(), DomainError> {
+impl AccountStore {
+    fn save(&mut self, account: &AccountRecord) {
         self.accounts
             .insert(account.account_id.clone(), account.clone());
         *self.versions.entry(account.account_id.clone()).or_insert(0) += 1;
+    }
+}
+
+impl AccountRepository for InMemoryAccountRepository {
+    fn get_account(&self, id: &AccountId) -> Result<Option<AccountRecord>, DomainError> {
+        Ok(read(&self.inner)?.accounts.get(id).cloned())
+    }
+
+    fn save_account(&self, account: &AccountRecord) -> Result<(), DomainError> {
+        write(&self.inner)?.save(account);
         Ok(())
     }
 
     fn account_version(&self, id: &AccountId) -> Result<RecordVersion, DomainError> {
-        Ok(self.versions.get(id).copied().unwrap_or(0))
+        Ok(read(&self.inner)?.versions.get(id).copied().unwrap_or(0))
     }
 
     fn save_account_expecting(
-        &mut self,
+        &self,
         account: &AccountRecord,
         expected_version: RecordVersion,
     ) -> Result<RecordVersion, DomainError> {
-        let current = self.account_version(&account.account_id)?;
+        let mut store = write(&self.inner)?;
+        let current = store
+            .versions
+            .get(&account.account_id)
+            .copied()
+            .unwrap_or(0);
         check_expected(
             &format!("account {}", account.account_id),
             current,
             expected_version,
         )?;
-        self.save_account(account)?;
-        self.account_version(&account.account_id)
+        store.save(account);
+        Ok(current + 1)
     }
 
     fn list_accounts(&self) -> Result<Vec<AccountRecord>, DomainError> {
-        let mut list: Vec<_> = self.accounts.values().cloned().collect();
+        let mut list: Vec<_> = read(&self.inner)?.accounts.values().cloned().collect();
         list.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         Ok(list)
     }
@@ -337,29 +413,22 @@ impl AccountRepository for InMemoryAccountRepository {
 /// In-memory position repository backed by the portfolio [`AccountState`]
 /// aggregate: one state per trading account, with the FIFO tax-lot matching
 /// delegated to the aggregate (one implementation, three callers).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct InMemoryPositionRepository {
-    accounts: HashMap<AccountId, AccountState>,
+    accounts: RwLock<HashMap<AccountId, AccountState>>,
+}
+
+impl Clone for InMemoryPositionRepository {
+    fn clone(&self) -> Self {
+        Self {
+            accounts: clone_locked(&self.accounts),
+        }
+    }
 }
 
 impl InMemoryPositionRepository {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Access the underlying [`AccountState`] for an account, creating an
-    /// empty INR-denominated state when unseen.
-    fn state_for(&mut self, account_id: &AccountId) -> &mut AccountState {
-        self.accounts
-            .entry(account_id.clone())
-            .or_insert_with(|| AccountState::new(Currency::Inr, vec![]))
-    }
-
-    fn empty_state_for(&self, account_id: &AccountId) -> AccountState {
-        self.accounts
-            .get(account_id)
-            .cloned()
-            .unwrap_or_else(|| AccountState::new(Currency::Inr, vec![]))
     }
 
     /// Project the read-side [`PositionRecord`]s of an account from its
@@ -389,18 +458,26 @@ impl InMemoryPositionRepository {
     }
 }
 
+fn new_state() -> AccountState {
+    AccountState::new(Currency::Inr, vec![])
+}
+
 impl PositionRepository for InMemoryPositionRepository {
     fn get_positions(&self, account_id: &AccountId) -> Result<Vec<PositionRecord>, DomainError> {
-        let state = self.empty_state_for(account_id);
+        let guard = read(&self.accounts)?;
+        let state = guard.get(account_id).cloned().unwrap_or_else(new_state);
         Ok(self.project(account_id, &state))
     }
 
-    fn save_lot(&mut self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError> {
-        self.state_for(account_id).record_lot(lot);
+    fn save_lot(&self, account_id: &AccountId, lot: &TaxLot) -> Result<(), DomainError> {
+        write(&self.accounts)?
+            .entry(account_id.clone())
+            .or_insert_with(new_state)
+            .record_lot(lot);
         Ok(())
     }
 
-    fn match_lots(&mut self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError> {
+    fn match_lots(&self, fill: &FillReport) -> Result<Vec<MatchedLot>, DomainError> {
         // Get account_id from fill report
         let account_id =
             fill.account_id
@@ -418,30 +495,51 @@ impl PositionRepository for InMemoryPositionRepository {
             quantity: fill.quantity,
             timestamp: fill.timestamp,
         };
-        Ok(self.state_for(&account_id).match_lots(&lot_fill))
+        Ok(write(&self.accounts)?
+            .entry(account_id)
+            .or_insert_with(new_state)
+            .match_lots(&lot_fill))
     }
 }
 
-/// In-memory general ledger repository tracking double-entry transactions and balances.
-#[derive(Debug, Clone, Default)]
+/// In-memory general ledger repository tracking double-entry transactions and
+/// balances, scoped per trading account (interior `RwLock`).
+#[derive(Debug, Default)]
 pub struct InMemoryLedgerRepository {
-    transactions: Vec<Transaction>,
-    balances: BTreeMap<AccountCode, Decimal>,
+    inner: RwLock<LedgerStore>,
     base_currency: Currency,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LedgerStore {
+    transactions: Vec<(AccountId, Transaction)>,
+    balances: BTreeMap<(AccountId, AccountCode), Decimal>,
+}
+
+impl Clone for InMemoryLedgerRepository {
+    fn clone(&self) -> Self {
+        Self {
+            inner: clone_locked(&self.inner),
+            base_currency: self.base_currency,
+        }
+    }
 }
 
 impl InMemoryLedgerRepository {
     pub fn new(base_currency: Currency) -> Self {
         Self {
-            transactions: Vec::new(),
-            balances: BTreeMap::new(),
+            inner: RwLock::new(LedgerStore::default()),
             base_currency,
         }
     }
 }
 
 impl LedgerRepository for InMemoryLedgerRepository {
-    fn post_entry(&mut self, tx: &Transaction) -> Result<TransactionId, DomainError> {
+    fn post_entry(
+        &self,
+        account: &AccountId,
+        tx: &Transaction,
+    ) -> Result<TransactionId, DomainError> {
         if tx.currency() != self.base_currency {
             return Err(DomainError::Validation(format!(
                 "transaction currency {:?} differs from ledger base currency {:?}",
@@ -450,19 +548,29 @@ impl LedgerRepository for InMemoryLedgerRepository {
             )));
         }
 
-        for (account, amount) in tx.debits() {
-            *self.balances.entry(account.clone()).or_default() += *amount;
+        let mut store = write(&self.inner)?;
+        for (code, amount) in tx.debits() {
+            *store
+                .balances
+                .entry((account.clone(), code.clone()))
+                .or_default() += *amount;
         }
-        for (account, amount) in tx.credits() {
-            *self.balances.entry(account.clone()).or_default() -= *amount;
+        for (code, amount) in tx.credits() {
+            *store
+                .balances
+                .entry((account.clone(), code.clone()))
+                .or_default() -= *amount;
         }
-
-        self.transactions.push(tx.clone());
+        store.transactions.push((account.clone(), tx.clone()));
         Ok(TransactionId::new(tx.id()))
     }
 
-    fn get_balance(&self, account: &AccountCode) -> Result<Money, DomainError> {
-        let bal = self.balances.get(account).copied().unwrap_or(Decimal::ZERO);
+    fn get_balance(&self, account: &AccountId, code: &AccountCode) -> Result<Money, DomainError> {
+        let bal = read(&self.inner)?
+            .balances
+            .get(&(account.clone(), code.clone()))
+            .copied()
+            .unwrap_or(Decimal::ZERO);
         Ok(Money::new(bal, self.base_currency))
     }
 }

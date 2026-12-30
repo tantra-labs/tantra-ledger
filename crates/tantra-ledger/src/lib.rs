@@ -36,7 +36,7 @@ pub use repository::{
     LedgerRepository, OrderRecord, OrderRepository, PositionRecord, PositionRepository,
     PostingSide, RecordVersion,
 };
-pub use sizing::{Portfolio, evaluate_risk_budget};
+pub use sizing::{Portfolio, evaluate_risk_budget, evaluate_risk_budget_marked};
 
 // Canonical vocabulary, re-exported so downstream gates import only this crate.
 pub use journal::Transaction as LedgerTransaction;

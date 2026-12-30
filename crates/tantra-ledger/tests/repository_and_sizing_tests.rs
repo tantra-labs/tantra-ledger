@@ -37,7 +37,7 @@ fn fixed_fill_time() -> DateTime<Utc> {
 
 #[test]
 fn test_order_repository_lifecycle() {
-    let mut repo = InMemoryOrderRepository::new();
+    let repo = InMemoryOrderRepository::new();
     let client_id = ClientOrderId::from_uuid(uuid::Uuid::from_u128(1));
     let algo_1 = AlgoId::new("MOMENTUM_ALPHA");
     let algo_2 = AlgoId::new("MEAN_REVERSION");
@@ -98,7 +98,7 @@ fn test_order_repository_lifecycle() {
 
 #[test]
 fn test_position_repository_fifo_tax_lot_matching() {
-    let mut repo = InMemoryPositionRepository::new();
+    let repo = InMemoryPositionRepository::new();
     let account = AccountId::new("CLIENT_ACCOUNT_42");
     let instrument = InstrumentId::try_new(Exchange::Nse, "TCS").unwrap();
 
@@ -204,7 +204,7 @@ fn test_position_repository_fifo_tax_lot_matching() {
 
 #[test]
 fn test_ledger_repository_posting_and_balance() {
-    let mut repo = InMemoryLedgerRepository::new(Currency::Inr);
+    let repo = InMemoryLedgerRepository::new(Currency::Inr);
     let cash_acct = AccountCode::new(AccountCode::CASH_AT_BROKER);
     let capital_acct = AccountCode::new(AccountCode::OPENING_CAPITAL);
 
@@ -219,10 +219,12 @@ fn test_ledger_repository_posting_and_balance() {
     )
     .unwrap();
 
-    let tx_id = repo.post_entry(&tx1).unwrap();
+    let tx_id = repo.post_entry(&AccountId::new("ACC1"), &tx1).unwrap();
     assert_eq!(tx_id, TransactionId::new("TX_DEPOSIT_001"));
 
-    let cash_balance = repo.get_balance(&cash_acct).unwrap();
+    let cash_balance = repo
+        .get_balance(&AccountId::new("ACC1"), &cash_acct)
+        .unwrap();
     assert_eq!(cash_balance.amount(), Decimal::from(1_000_000));
 
     // 2. Unbalanced entry is rejected at construction.
@@ -246,11 +248,13 @@ fn test_ledger_repository_posting_and_balance() {
     )
     .unwrap();
     assert!(matches!(
-        repo.post_entry(&usd_tx),
+        repo.post_entry(&AccountId::new("ACC1"), &usd_tx),
         Err(DomainError::Validation(_))
     ));
     assert_eq!(
-        repo.get_balance(&cash_acct).unwrap().amount(),
+        repo.get_balance(&AccountId::new("ACC1"), &cash_acct)
+            .unwrap()
+            .amount(),
         Decimal::from(1_000_000)
     );
 }

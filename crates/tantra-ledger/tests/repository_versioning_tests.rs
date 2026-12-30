@@ -46,7 +46,7 @@ fn account(cash: &str) -> AccountRecord {
 
 #[test]
 fn order_version_starts_at_zero_and_increments() {
-    let mut repo = InMemoryOrderRepository::new();
+    let repo = InMemoryOrderRepository::new();
     let o = order(1, OrderStatus::New);
     assert_eq!(repo.order_version(&o.client_order_id).unwrap(), 0);
     assert_eq!(repo.save_order_expecting(&o, 0).unwrap(), 1);
@@ -56,7 +56,7 @@ fn order_version_starts_at_zero_and_increments() {
 
 #[test]
 fn stale_order_write_is_a_concurrency_conflict_and_leaves_state() {
-    let mut repo = InMemoryOrderRepository::new();
+    let repo = InMemoryOrderRepository::new();
     let o = order(1, OrderStatus::New);
     repo.save_order_expecting(&o, 0).unwrap();
     let newer = order(1, OrderStatus::Filled);
@@ -75,7 +75,7 @@ fn stale_order_write_is_a_concurrency_conflict_and_leaves_state() {
 
 #[test]
 fn creating_an_existing_order_with_expected_zero_conflicts() {
-    let mut repo = InMemoryOrderRepository::new();
+    let repo = InMemoryOrderRepository::new();
     let o = order(1, OrderStatus::New);
     repo.save_order_expecting(&o, 0).unwrap();
     assert!(matches!(
@@ -86,7 +86,7 @@ fn creating_an_existing_order_with_expected_zero_conflicts() {
 
 #[test]
 fn unconditional_save_bumps_version() {
-    let mut repo = InMemoryOrderRepository::new();
+    let repo = InMemoryOrderRepository::new();
     let o = order(1, OrderStatus::New);
     repo.save_order(&o).unwrap();
     assert_eq!(repo.order_version(&o.client_order_id).unwrap(), 1);
@@ -96,7 +96,7 @@ fn unconditional_save_bumps_version() {
 
 #[test]
 fn account_optimistic_concurrency() {
-    let mut repo = InMemoryAccountRepository::new();
+    let repo = InMemoryAccountRepository::new();
     let id = AccountId::new("A1");
     assert_eq!(repo.account_version(&id).unwrap(), 0);
     assert_eq!(repo.save_account_expecting(&account("10"), 0).unwrap(), 1);
@@ -119,14 +119,14 @@ fn default_trait_impl_fails_explicitly_not_silently() {
         fn get_account(&self, _: &AccountId) -> Result<Option<AccountRecord>, DomainError> {
             Ok(None)
         }
-        fn save_account(&mut self, _: &AccountRecord) -> Result<(), DomainError> {
+        fn save_account(&self, _: &AccountRecord) -> Result<(), DomainError> {
             Ok(())
         }
         fn list_accounts(&self) -> Result<Vec<AccountRecord>, DomainError> {
             Ok(vec![])
         }
     }
-    let mut r = NoVersioning;
+    let r = NoVersioning;
     assert!(matches!(
         r.save_account_expecting(&account("1"), 0),
         Err(DomainError::Storage(_))

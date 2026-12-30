@@ -7,12 +7,14 @@
 //! single-scrip concentration limits to compute deterministic, risk-budgeted
 //! position constraints.
 
+use std::collections::HashMap;
 use std::ops::Deref;
 
 use crate::portfolio::PortfolioState;
+use crate::repository::DomainError;
 use rust_decimal::Decimal;
 use tantra_core::sizing::RiskBudget;
-use tantra_core::{Money, Quantity};
+use tantra_core::{InstrumentId, Money, PositionSide, Price, Quantity};
 
 /// Rich Domain Aggregate representing a risk-governed portfolio.
 #[derive(Debug, Clone)]
@@ -75,28 +77,88 @@ impl From<PortfolioState> for Portfolio {
 }
 
 /// Pure deterministic service hook calculating the [`RiskBudget`] for
-/// the dynamic position-sizing layer.
+/// the dynamic position-sizing layer, valuing positions **at cost** (entry
+/// price). Prefer [`evaluate_risk_budget_marked`] when marks are available.
 ///
 /// Invariants:
 /// 1. Instantaneous free equity = total uncommitted cash across all accounts.
-/// 2. Gross leverage = total gross market exposure / total portfolio equity.
-/// 3. Scrip concentration limit = `equity * max_scrip_concentration_pct`.
-/// 4. Single-order notional is capped by the minimum of concentration limit and remaining leverage headroom.
+/// 2. Equity = cash + long notional - short notional (a short is a liability
+///    and reduces equity); gross exposure sums absolute notionals.
+/// 3. Gross leverage = total gross market exposure / total portfolio equity.
+/// 4. Scrip concentration limit = `equity * max_scrip_concentration_pct`.
+/// 5. Single-order notional is capped by the minimum of concentration limit and remaining leverage headroom.
 pub fn evaluate_risk_budget(portfolio: &Portfolio, risk_pct: Decimal) -> RiskBudget {
-    let currency = portfolio.state.base_currency;
-
     let mut total_cash = Decimal::ZERO;
-    let mut total_open_notional = Decimal::ZERO;
+    let mut signed_notional = Decimal::ZERO;
     let mut total_gross_exposure = Decimal::ZERO;
 
     for account in portfolio.state.accounts.values() {
         total_cash += account.cash.amount();
         for pos in &account.positions {
             let leg_notional = pos.entry_price.value() * pos.quantity.value();
-            total_open_notional += leg_notional;
+            signed_notional += signed_leg(pos.side, leg_notional);
             total_gross_exposure += leg_notional.abs();
         }
     }
+    budget_from_totals(
+        portfolio,
+        risk_pct,
+        total_cash,
+        signed_notional,
+        total_gross_exposure,
+    )
+}
+
+/// Like [`evaluate_risk_budget`] but values every position at its mark.
+///
+/// # Errors
+/// [`DomainError::NotFound`] when any open position has no entry in `marks`
+/// (no silent fallback to cost).
+pub fn evaluate_risk_budget_marked(
+    portfolio: &Portfolio,
+    risk_pct: Decimal,
+    marks: &HashMap<InstrumentId, Price>,
+) -> Result<RiskBudget, DomainError> {
+    let mut total_cash = Decimal::ZERO;
+    let mut signed_notional = Decimal::ZERO;
+    let mut total_gross_exposure = Decimal::ZERO;
+
+    for account in portfolio.state.accounts.values() {
+        total_cash += account.cash.amount();
+        for pos in &account.positions {
+            let mark = marks
+                .get(&pos.instrument)
+                .ok_or_else(|| DomainError::NotFound(format!("no mark for {}", pos.instrument)))?;
+            let leg_notional = mark.value() * pos.quantity.value();
+            signed_notional += signed_leg(pos.side, leg_notional);
+            total_gross_exposure += leg_notional.abs();
+        }
+    }
+    Ok(budget_from_totals(
+        portfolio,
+        risk_pct,
+        total_cash,
+        signed_notional,
+        total_gross_exposure,
+    ))
+}
+
+/// Longs add value to equity; shorts subtract their liability.
+fn signed_leg(side: PositionSide, notional: Decimal) -> Decimal {
+    match side {
+        PositionSide::Long => notional,
+        PositionSide::Short => -notional,
+    }
+}
+
+fn budget_from_totals(
+    portfolio: &Portfolio,
+    risk_pct: Decimal,
+    total_cash: Decimal,
+    total_open_notional: Decimal,
+    total_gross_exposure: Decimal,
+) -> RiskBudget {
+    let currency = portfolio.state.base_currency;
 
     let free_equity = total_cash.max(Decimal::ZERO);
     let total_equity = (total_cash + total_open_notional).max(Decimal::ZERO);

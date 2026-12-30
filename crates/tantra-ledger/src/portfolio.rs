@@ -37,7 +37,7 @@ use std::fmt;
 /// Re-export the canonical kernel vocabulary at the crate root so downstream
 /// gates import only this crate.
 pub use tantra_core::{
-    AccountId, Currency, InstrumentId, Money, OrderSide, PositionSide, Price, Quantity,
+    AccountId, Currency, FillReport, InstrumentId, Money, OrderSide, PositionSide, Price, Quantity,
 };
 
 /// Indian clearing calendar for NSE/BSE trading and settlement holidays.
@@ -174,6 +174,31 @@ pub struct UnsettledPosition {
     pub trade_id: String,
 }
 
+/// Typed failures of Demat holding transitions.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum DematError {
+    /// Sell quantity exceeds free (unblocked) holdings.
+    #[error(
+        "insufficient free holdings of {instrument}: requested {requested}, available {available}"
+    )]
+    InsufficientFree {
+        /// Instrument being sold.
+        instrument: InstrumentId,
+        /// Quantity requested.
+        requested: Decimal,
+        /// Free quantity available.
+        available: Decimal,
+    },
+    /// No unsettled payable matches the settlement instruction.
+    #[error("no unsettled payable for {instrument} trade {trade_id}")]
+    NoSuchPayable {
+        /// Instrument of the instruction.
+        instrument: InstrumentId,
+        /// Trade id of the instruction.
+        trade_id: String,
+    },
+}
+
 /// Demat holding state: free (available) vs blocked (pending settlement).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(into = "DematSnapshot", try_from = "DematSnapshot")]
@@ -271,6 +296,79 @@ impl DematHoldings {
         Ok(())
     }
 
+    /// Block sold holdings for delivery (sell trade executed). Moves `qty` out
+    /// of free holdings into `unsettled_payables`: the shares can neither be
+    /// sold again nor counted as free until [`Self::settle_payable`] releases
+    /// them on the settlement date.
+    ///
+    /// # Errors
+    /// [`DematError::InsufficientFree`] when `qty` exceeds free holdings
+    /// (nothing is modified).
+    pub fn block_for_delivery(
+        &mut self,
+        instrument: InstrumentId,
+        qty: Quantity,
+        settle_date: NaiveDate,
+        trade_id: String,
+    ) -> Result<(), DematError> {
+        let current = self
+            .free
+            .get(&instrument)
+            .copied()
+            .unwrap_or(Quantity::ZERO);
+        let remaining = current.value() - qty.value();
+        let remaining = Quantity::try_new(remaining).map_err(|_| DematError::InsufficientFree {
+            instrument: instrument.clone(),
+            requested: qty.value(),
+            available: current.value(),
+        })?;
+        self.free.insert(instrument.clone(), remaining);
+        self.unsettled_payables.push(UnsettledPosition {
+            instrument,
+            side: PositionSide::Short,
+            quantity: qty,
+            settle_date,
+            trade_id,
+        });
+        Ok(())
+    }
+
+    /// Release a delivered sale from `unsettled_payables` (settlement date
+    /// reached). Matches the payable by instrument, trade id and quantity.
+    ///
+    /// # Errors
+    /// [`DematError::NoSuchPayable`] when no matching payable exists.
+    pub fn settle_payable(
+        &mut self,
+        instrument: &InstrumentId,
+        qty: Quantity,
+        trade_id: &str,
+    ) -> Result<(), DematError> {
+        let idx = self
+            .unsettled_payables
+            .iter()
+            .position(|u| {
+                u.instrument == *instrument
+                    && u.trade_id == trade_id
+                    && u.quantity.value() == qty.value()
+            })
+            .ok_or_else(|| DematError::NoSuchPayable {
+                instrument: instrument.clone(),
+                trade_id: trade_id.to_string(),
+            })?;
+        self.unsettled_payables.remove(idx);
+        Ok(())
+    }
+
+    /// Quantity of `instrument` sold but not yet delivered.
+    pub fn payable_holdings(&self, instrument: &InstrumentId) -> Decimal {
+        self.unsettled_payables
+            .iter()
+            .filter(|u| u.instrument == *instrument)
+            .map(|u| u.quantity.value())
+            .sum()
+    }
+
     /// Get total holdings (free + blocked) for an instrument.
     pub fn total_holdings(&self, instrument: &InstrumentId) -> Quantity {
         let free = self.free.get(instrument).copied().unwrap_or(Quantity::ZERO);
@@ -333,15 +431,24 @@ impl SettlementEngine {
     }
 
     /// Generate settlement instructions from a fill.
-    pub fn create_instruction(&self, fill: &Fill, account_id: String) -> SettlementInstruction {
+    pub fn create_instruction(
+        &self,
+        fill: &FillReport,
+        account_id: String,
+    ) -> SettlementInstruction {
+        let product = fill.product;
         let trade_date = fill.timestamp.date_naive();
-        let settle_date = if fill.product.requires_settlement() {
+        let side = match fill.side {
+            OrderSide::Buy => PositionSide::Long,
+            OrderSide::Sell => PositionSide::Short,
+        };
+        let settle_date = if product.requires_settlement() {
             self.calendar.settlement_date(trade_date)
         } else {
             trade_date // Intraday settles same day
         };
 
-        let cash_flow = if fill.side == PositionSide::Long {
+        let cash_flow = if side == PositionSide::Long {
             // Buyer pays
             Money::inr(-(fill.price.value() * fill.quantity.value()))
         } else {
@@ -350,12 +457,12 @@ impl SettlementEngine {
         };
 
         SettlementInstruction {
-            trade_id: fill.trade_id.clone(),
+            trade_id: fill.fill_id.clone(),
             instrument: fill.instrument.clone(),
-            side: fill.side,
+            side,
             quantity: fill.quantity,
             price: fill.price,
-            product: fill.product,
+            product,
             trade_date,
             settle_date,
             account_id,
@@ -416,25 +523,14 @@ impl SettlementEngine {
             // Buyer: receive securities, cash already blocked/paid
             holdings.settle_receivable(&instr.instrument, instr.quantity)?;
         } else {
-            // Seller: deliver securities (already blocked at trade time)
-            // For sellers, we track the delivery obligation
-            holdings.remove_free(&instr.instrument, instr.quantity)?;
+            // Seller: shares were blocked into `unsettled_payables` at trade
+            // time ([`DematHoldings::block_for_delivery`]); release them now.
+            holdings
+                .settle_payable(&instr.instrument, instr.quantity, &instr.trade_id)
+                .map_err(|e| e.to_string())?;
         }
         Ok(instr.cash_flow)
     }
-}
-
-/// A fill event from the broker/execution layer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Fill {
-    pub trade_id: String,
-    pub instrument: InstrumentId,
-    pub side: PositionSide,
-    pub quantity: Quantity,
-    pub price: Price,
-    pub product: Product,
-    pub timestamp: DateTime<Utc>,
-    pub account_id: String,
 }
 
 /// A holding of an instrument at a given side and quantity.
@@ -1979,154 +2075,6 @@ pub fn init_position(
         price,
         entry_date,
     )
-}
-
-/// A trade execution record with trade and settlement dates.
-/// T+1 settlement: trades settle one business day after the trade date.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Trade {
-    pub trade_date: NaiveDate,
-    /// Settlement date (trade_date + 1 business day)
-    pub settle_date: NaiveDate,
-    pub instrument: InstrumentId,
-    pub side: PositionSide,
-    pub quantity: u64,
-    pub price: Price,
-    /// Minor units (paise) for cash flow
-    pub cash_flow: i64,
-}
-
-/// Settlement result for a T+1 settlement operation (trade-based settlement).
-#[derive(Debug, Clone)]
-pub struct TradeSettlementResult {
-    /// Accounts affected by the settlement
-    pub affected_accounts: Vec<String>,
-    /// Cash moved between accounts (positive = net cash inflow to account)
-    pub cash_movements: BTreeMap<String, Money>,
-    /// Positions changed (securities moved)
-    pub position_changes: BTreeMap<String, i64>, // net quantity change per instrument (positive = long increase)
-    /// Whether settlement was successful
-    pub successful: bool,
-    /// Error message if settlement failed
-    pub error: Option<String>,
-}
-
-/// Perform T+1 settlement on all trades that have reached their settle_date.
-/// Moves cash and securities between accounts to reflect settled trades.
-pub fn settle_trades(
-    state: &mut PortfolioState,
-    trades: &[Trade],
-    current_date: NaiveDate,
-) -> TradeSettlementResult {
-    let mut affected_accounts: Vec<String> = Vec::new();
-    let mut cash_movements: BTreeMap<String, Money> = BTreeMap::new();
-    let mut position_changes: BTreeMap<String, i64> = BTreeMap::new();
-    let successful = true;
-    let error: Option<String> = None;
-
-    for trade in trades {
-        // Check if this trade's settle_date has arrived
-        if trade.settle_date <= current_date {
-            // Find the account(s) that have positions in this instrument
-            for (account_name, account) in &mut state.accounts {
-                affected_accounts.push(account_name.clone());
-
-                // If account has a position in this instrument, adjust it
-                let pos_idx = account
-                    .positions
-                    .iter()
-                    .position(|p| p.instrument == trade.instrument);
-
-                if let Some(idx) = pos_idx {
-                    if trade.side == PositionSide::Long {
-                        // Reduce long position (someone is selling to this account's buyer)
-                        *position_changes
-                            .entry(trade.instrument.symbol().to_string())
-                            .or_insert(0) -= i64::try_from(trade.quantity).unwrap_or(i64::MAX);
-
-                        // Adjust cash: add proceeds
-                        let proceeds =
-                            Money::inr(trade.price.value() * Decimal::from(trade.quantity));
-                        let cash_entry = cash_movements
-                            .entry(account_name.clone())
-                            .or_insert_with(|| Money::inr(Decimal::ZERO));
-                        *cash_entry = Money::inr(cash_entry.amount() + proceeds.amount());
-
-                        // Reduce position quantity
-                        if let Some(p) = account.positions.get_mut(idx) {
-                            p.quantity = Quantity::try_new(
-                                (p.quantity.value() - Decimal::from(trade.quantity))
-                                    .max(Decimal::ZERO),
-                            )
-                            .expect("non-negative quantity");
-                        }
-                    } else if trade.side == PositionSide::Short {
-                        // Cover short position
-                        *position_changes
-                            .entry(trade.instrument.symbol().to_string())
-                            .or_insert(0) += i64::try_from(trade.quantity).unwrap_or(i64::MAX);
-
-                        // Adjust cash: subtract buy-in cost
-                        let cost = Money::inr(trade.price.value() * Decimal::from(trade.quantity));
-                        let cash_entry = cash_movements
-                            .entry(account_name.clone())
-                            .or_insert_with(|| Money::inr(Decimal::ZERO));
-                        *cash_entry = Money::inr(cash_entry.amount() - cost.amount());
-
-                        // Remove or reduce short position
-                        if let Some(p) = account.positions.get_mut(idx) {
-                            p.quantity = Quantity::try_new(
-                                (p.quantity.value() - Decimal::from(trade.quantity))
-                                    .max(Decimal::ZERO),
-                            )
-                            .expect("non-negative quantity");
-                            if p.quantity.value() <= Decimal::ZERO {
-                                account.positions.remove(idx);
-                            }
-                        }
-                    }
-                } else {
-                    // No existing position - this is a new trade settlement
-                    // Cash flow for buying/selling
-                    if trade.side == PositionSide::Long {
-                        // Buyer pays cash
-                        let cost = Money::inr(trade.price.value() * Decimal::from(trade.quantity));
-                        let cash_entry = cash_movements
-                            .entry(account_name.clone())
-                            .or_insert_with(|| Money::inr(Decimal::ZERO));
-                        *cash_entry = Money::inr(cash_entry.amount() - cost.amount());
-                    } else {
-                        // Seller receives cash
-                        let proceeds =
-                            Money::inr(trade.price.value() * Decimal::from(trade.quantity));
-                        let cash_entry = cash_movements
-                            .entry(account_name.clone())
-                            .or_insert_with(|| Money::inr(Decimal::ZERO));
-                        *cash_entry = Money::inr(cash_entry.amount() + proceeds.amount());
-                    }
-
-                    // Create position if buying
-                    if trade.side == PositionSide::Long {
-                        account.positions.push(HeldPosition::new(
-                            trade.instrument.clone(),
-                            PositionSide::Long,
-                            Quantity::from_u64(trade.quantity),
-                            trade.price,
-                            trade.trade_date,
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    TradeSettlementResult {
-        affected_accounts,
-        cash_movements,
-        position_changes,
-        successful,
-        error,
-    }
 }
 
 /// Capital gains computation for a single lot.

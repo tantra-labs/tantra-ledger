@@ -8,12 +8,11 @@
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
-use tantra_core::{AccountId, Currency, Exchange, InstrumentId, Money, TaxLot};
+use tantra_core::{AccountId, Currency, Exchange, FillReport, InstrumentId, Money, TaxLot};
 use tantra_ledger::portfolio::{
-    AccountState, CapitalGainType, ClearingCalendar, CorporateAction, DematHoldings, Fill,
-    HeldPosition, Marks, OrderSide, PortfolioState, PositionSide, Price, Product, Quantity,
-    SettlementEngine, TaxSummary, Trade, adjust_for_bonus, adjust_for_split, compute_capital_gains,
-    record_dividend, settle_trades, value,
+    AccountState, CapitalGainType, ClearingCalendar, CorporateAction, DematHoldings, HeldPosition,
+    Marks, OrderSide, PortfolioState, PositionSide, Price, Product, Quantity, SettlementEngine,
+    TaxSummary, adjust_for_bonus, adjust_for_split, compute_capital_gains, record_dividend, value,
 };
 
 fn reliance() -> InstrumentId {
@@ -24,6 +23,28 @@ fn reliance() -> InstrumentId {
 /// `chrono::Utc::now()` fill timestamps (temporal determinism).
 fn fixed_timestamp() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 6, 1, 9, 15, 0).unwrap()
+}
+
+fn make_fill(
+    trade_id: &str,
+    instrument: InstrumentId,
+    side: OrderSide,
+    qty: u64,
+    product: Product,
+) -> FillReport {
+    FillReport::new(
+        trade_id,
+        "ORD_1",
+        uuid::Uuid::from_u128(1),
+        instrument,
+        side,
+        Price::from_rupees("2000").unwrap(),
+        Quantity::from_u64(qty),
+        "ALGO",
+        fixed_timestamp(),
+        "acct1",
+    )
+    .with_product(product)
 }
 
 fn single_account_state(acct: &str, account: AccountState) -> PortfolioState {
@@ -114,35 +135,6 @@ fn test_entry_date_tracking() {
     // The entry date is a required argument (gap 0020): no default date.
     assert!(pos.entry_date >= NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
     assert!(pos.entry_date <= NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
-}
-
-#[test]
-fn test_trade_dates() {
-    let id = reliance();
-    let trade = Trade {
-        trade_date: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
-        settle_date: NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
-        instrument: id,
-        side: PositionSide::Long,
-        quantity: 10,
-        price: Price::from_rupees("2000").unwrap(),
-        cash_flow: 20_000,
-    };
-
-    // Current date is after settle_date
-    let current_date = NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
-
-    let mut state = single_account_state("acct1", AccountState::new(Currency::Inr, vec![]));
-
-    let result = settle_trades(&mut state, &[trade], current_date);
-
-    // Should have settled successfully
-    assert!(result.successful);
-    // At least one account should be affected
-    assert!(!result.affected_accounts.is_empty());
-    // The settled buy opens a position dated on the trade date (gap 0020).
-    let pos = &state.accounts["acct1"].positions[0];
-    assert_eq!(pos.entry_date, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
 }
 
 #[test]
@@ -614,16 +606,13 @@ fn test_demat_holdings_insufficient_free() {
 fn test_settlement_engine_create_instruction() {
     let engine = SettlementEngine::default();
 
-    let fill = Fill {
-        trade_id: "trade_001".to_string(),
-        instrument: reliance(),
-        side: PositionSide::Long,
-        quantity: Quantity::from_u64(10),
-        price: Price::from_rupees("2000").unwrap(),
-        product: Product::Delivery,
-        timestamp: fixed_timestamp(),
-        account_id: "acct1".to_string(),
-    };
+    let fill = make_fill(
+        "trade_001",
+        reliance(),
+        OrderSide::Buy,
+        10,
+        Product::Delivery,
+    );
 
     let instr = engine.create_instruction(&fill, "acct1".to_string());
 
@@ -638,16 +627,13 @@ fn test_settlement_engine_create_instruction() {
 fn test_settlement_engine_intraday_no_settlement() {
     let engine = SettlementEngine::default();
 
-    let fill = Fill {
-        trade_id: "trade_002".to_string(),
-        instrument: reliance(),
-        side: PositionSide::Long,
-        quantity: Quantity::from_u64(10),
-        price: Price::from_rupees("2000").unwrap(),
-        product: Product::Intraday,
-        timestamp: fixed_timestamp(),
-        account_id: "acct1".to_string(),
-    };
+    let fill = make_fill(
+        "trade_002",
+        reliance(),
+        OrderSide::Buy,
+        10,
+        Product::Intraday,
+    );
 
     let instr = engine.create_instruction(&fill, "acct1".to_string());
 
@@ -663,16 +649,13 @@ fn test_settlement_engine_process_settlements() {
     let id = reliance();
 
     // Create a delivery fill
-    let fill = Fill {
-        trade_id: "trade_003".to_string(),
-        instrument: id.clone(),
-        side: PositionSide::Long,
-        quantity: Quantity::from_u64(10),
-        price: Price::from_rupees("2000").unwrap(),
-        product: Product::Delivery,
-        timestamp: fixed_timestamp(),
-        account_id: "acct1".to_string(),
-    };
+    let fill = make_fill(
+        "trade_003",
+        id.clone(),
+        OrderSide::Buy,
+        10,
+        Product::Delivery,
+    );
 
     let instr = engine.create_instruction(&fill, "acct1".to_string());
 
@@ -704,16 +687,13 @@ fn test_settlement_engine_before_settle_date() {
 
     let id = reliance();
 
-    let fill = Fill {
-        trade_id: "trade_004".to_string(),
-        instrument: id.clone(),
-        side: PositionSide::Long,
-        quantity: Quantity::from_u64(10),
-        price: Price::from_rupees("2000").unwrap(),
-        product: Product::Delivery,
-        timestamp: fixed_timestamp(),
-        account_id: "acct1".to_string(),
-    };
+    let fill = make_fill(
+        "trade_004",
+        id.clone(),
+        OrderSide::Buy,
+        10,
+        Product::Delivery,
+    );
 
     let instr = engine.create_instruction(&fill, "acct1".to_string());
     holdings.block_for_settlement(
