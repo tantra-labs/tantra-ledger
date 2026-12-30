@@ -20,6 +20,7 @@
 //!   infrastructure implements them.
 
 pub mod allocation;
+pub mod capital_gains;
 pub mod journal;
 pub mod oms;
 pub mod performance;
