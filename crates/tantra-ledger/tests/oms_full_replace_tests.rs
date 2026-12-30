@@ -252,7 +252,7 @@ fn v2_snapshot_round_trips_pending_modify() {
     };
     oms.request_modify(&cid(), delta.clone()).unwrap();
     let snap = oms.to_snapshot();
-    assert_eq!(snap.schema_version, 2);
+    assert_eq!(snap.schema_version, 3);
     assert!(snap.pending_replace.is_empty());
     let json = serde_json::to_string(&snap).unwrap();
     let restored =
@@ -281,7 +281,7 @@ fn v1_snapshot_json_restores_with_legacy_pending_quantity() {
 #[test]
 fn unsupported_snapshot_version_refused() {
     let mut snap = OrderStateMachine::new().to_snapshot();
-    snap.schema_version = 3;
+    snap.schema_version = 4;
     assert!(OrderStateMachine::restore(snap).is_err());
 }
 

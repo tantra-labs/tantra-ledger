@@ -54,6 +54,7 @@ fn tr(from: OrderStatus, to: OrderStatus) -> Transition {
         to,
         fill: None,
         bracket_error: None,
+        oco_action: None,
     }
 }
 

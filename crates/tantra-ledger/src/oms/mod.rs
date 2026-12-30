@@ -33,15 +33,17 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use tantra_core::{Money, OrderAck, OrderRequest, Quantity};
+use tantra_core::{GttStatus, Money, OrderAck, OrderRequest, Quantity};
 use thiserror::Error;
 use uuid::Uuid;
 
 mod bracket;
+mod gtt;
 mod spec;
 mod trade_manager;
 
 pub use bracket::{BracketEvent, BracketId, BracketOrder, BracketView};
+pub use gtt::{GttEntry, MAX_TRACKED_GTTS, OcoAction};
 pub use spec::{OrderSpec, ReplaceDelta};
 pub use trade_manager::{
     ActiveTarget, ActiveTargetKind, TradeAction, TradeManager, TradeManagerEvent, TradeSnapshot,
@@ -172,6 +174,32 @@ pub enum OrderError {
     /// (short-flip guard).
     #[error("quantity mismatch: partial exit exceeds the open quantity")]
     QuantityMismatch,
+    /// The referenced GTT is not tracked.
+    #[error("gtt not found: {0}")]
+    GttNotFound(String),
+    /// The GTT id is already tracked.
+    #[error("duplicate gtt id: {0}")]
+    GttDuplicate(String),
+    /// The GTT already left `Active`; terminal GTTs are immutable.
+    #[error("gtt {id} is not active (status {status:?})")]
+    GttNotActive {
+        /// GTT id.
+        id: String,
+        /// Its terminal status.
+        status: GttStatus,
+    },
+    /// The GTT book holds [`MAX_TRACKED_GTTS`] entries.
+    #[error("gtt book is full (limit {limit})")]
+    GttBookFull {
+        /// Configured limit.
+        limit: usize,
+    },
+    /// The GTT spec or a leg index is invalid.
+    #[error("invalid gtt: {0}")]
+    InvalidGtt(String),
+    /// An OCO link between two working orders was refused.
+    #[error("invalid oco link: {0}")]
+    InvalidOcoLink(String),
 }
 
 /// Attempted an illegal order-state transition.
@@ -405,10 +433,22 @@ pub enum OrderLogRecord {
         /// Application time.
         at: DateTime<Utc>,
     },
+    /// Two working orders were coupled one-cancels-other (replay calls
+    /// [`OrderStateMachine::link_oco`]; `at` is audit-only). The sibling
+    /// cancel / resize that a later fill causes is derived by replaying the
+    /// `Applied` records, so it is not logged separately.
+    OcoLinked {
+        /// First leg.
+        a: ClientOrderId,
+        /// Second leg.
+        b: ClientOrderId,
+        /// Link time.
+        at: DateTime<Utc>,
+    },
 }
 
 /// Current [`OrderBookSnapshot`] schema version.
-pub const OMS_SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const OMS_SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 
 /// Oldest [`OrderBookSnapshot`] schema version [`OrderStateMachine::restore`] accepts.
 pub const OMS_SNAPSHOT_MIN_SCHEMA_VERSION: u32 = 1;
@@ -433,6 +473,12 @@ pub struct OrderBookSnapshot {
     /// Attached bracket aggregates.
     #[serde(default)]
     pub brackets: Vec<BracketOrder>,
+    /// GTT / Forever triggers (v3).
+    #[serde(default)]
+    pub gtts: Vec<GttEntry>,
+    /// OCO-coupled working-order pairs (v3), each once as `(smaller, larger)`.
+    #[serde(default)]
+    pub oco_links: Vec<(ClientOrderId, ClientOrderId)>,
 }
 
 /// Errors from snapshot restore and event-log replay.
@@ -471,6 +517,8 @@ pub struct Transition {
     /// Error from routing an entry fill into an attached bracket. The order's
     /// own fill accounting is already committed when this is `Some`.
     pub bracket_error: Option<OrderError>,
+    /// Broker action required by an OCO-coupled sibling after this event.
+    pub oco_action: Option<OcoAction>,
 }
 
 /// Raw field set used to rebuild an [`OrderEntry`] from persisted state via
@@ -771,6 +819,10 @@ pub struct OrderStateMachine {
     pending_replace: BTreeMap<ClientOrderId, ReplaceDelta>,
     /// Attached bracket aggregates keyed by id.
     brackets: BTreeMap<BracketId, BracketOrder>,
+    /// GTT book keyed by venue id.
+    gtts: BTreeMap<String, GttEntry>,
+    /// Bidirectional OCO links between working orders.
+    oco_links: BTreeMap<ClientOrderId, ClientOrderId>,
     /// Incrementally maintained aggregates behind [`OrderStateMachine::snapshot`].
     counters: Counters,
     /// Ids evicted by [`OrderStateMachine::archive_terminal`], oldest first.
@@ -840,6 +892,8 @@ impl OrderStateMachine {
                 .map(|(k, v)| (*k, v.clone()))
                 .collect(),
             brackets: self.brackets.values().cloned().collect(),
+            gtts: self.gtts.values().cloned().collect(),
+            oco_links: self.oco_pairs(),
         }
     }
 
@@ -901,12 +955,35 @@ impl OrderStateMachine {
                 return Err(OrderLogError::Invalid(format!("duplicate bracket id {id}")));
             }
         }
+        let mut gtts = BTreeMap::new();
+        for g in snapshot.gtts {
+            g.spec
+                .validate()
+                .map_err(|e| OrderLogError::Invalid(format!("gtt {}: {e}", g.id.0)))?;
+            let key = g.id.0.clone();
+            if gtts.insert(key.clone(), g).is_some() {
+                return Err(OrderLogError::Invalid(format!("duplicate gtt id {key}")));
+            }
+        }
+        let mut oco_links = BTreeMap::new();
+        for (a, b) in snapshot.oco_links {
+            let open = |id: &ClientOrderId| orders.get(id).is_some_and(|e| !e.is_terminal());
+            if a == b || oco_links.contains_key(&a) || oco_links.contains_key(&b) {
+                return Err(OrderLogError::Invalid(format!("invalid oco link {a}/{b}")));
+            }
+            if open(&a) && open(&b) {
+                oco_links.insert(a, b);
+                oco_links.insert(b, a);
+            }
+        }
         let counters = Counters::from_orders(&orders);
         Ok(Self {
             orders,
             cancel_requested,
             pending_replace,
             brackets,
+            gtts,
+            oco_links,
             counters,
             archived_order: VecDeque::new(),
             archived_ids: BTreeSet::new(),
@@ -968,6 +1045,9 @@ impl OrderStateMachine {
                 .apply(client_order_id, event, *at)
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
+            OrderLogRecord::OcoLinked { a, b, .. } => {
+                self.link_oco(a, b).map_err(|e| e.to_string())
+            }
         }
     }
 }
@@ -1023,11 +1103,13 @@ impl OrderStateMachine {
             }
         }
         let to = self.get_state(client_order_id).unwrap_or(from);
+        let oco_action = self.oco_after_apply(client_order_id, event, fill.as_ref());
         Ok(Transition {
             from,
             to,
             fill,
             bracket_error,
+            oco_action,
         })
     }
 
@@ -1039,6 +1121,8 @@ impl OrderStateMachine {
             cancel_requested: BTreeSet::new(),
             pending_replace: BTreeMap::new(),
             brackets: BTreeMap::new(),
+            gtts: BTreeMap::new(),
+            oco_links: BTreeMap::new(),
             counters: Counters::zero(),
             archived_order: VecDeque::new(),
             archived_ids: BTreeSet::new(),
@@ -1096,6 +1180,9 @@ impl OrderStateMachine {
             if let Some(entry) = self.orders.remove(&id) {
                 self.cancel_requested.remove(&id);
                 self.pending_replace.remove(&id);
+                if let Some(sib) = self.oco_links.remove(&id) {
+                    self.oco_links.remove(&sib);
+                }
                 if self.archived_ids.insert(id) {
                     self.archived_order.push_back(id);
                 }
