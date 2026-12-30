@@ -17,6 +17,8 @@ the remaining future work is enumerated below.
 | [0028](0028-non-india-statutory-fee-schedules.md) | Non-India statutory fee schedules (US, UK, JP) not implemented | medium | open | consumer: `tantra-runtime-backtest` (closed gap 0037) |
 | [0030](0030-charge-schedule-and-legacy-tax-removal.md) | Effective-dated `ChargeSchedule`, retire legacy floor-rounded `TaxCalculator` methods, and `Decimal` `pass_rate` | medium | open (2026-12-26) | root [0027](../../../docs/plans/0027-backlog-burn-down.md) §4 |
 | [0031](0031-capital-gains-grandfathering-and-tax.md) | Capital gains: pre-2018 grandfathering and tax-liability estimates not modelled; `AccountState`'s `> 365` days long-term rule is wrong around leap years | medium | open (2026-12-30) | root [0036](../../../docs/plans/0036-portfolio-fees-and-fy-capital-gains.md) |
+| [0032](0032-oms-price-trigger-replace-gtt-oco-and-partial-bracket-fills.md) | `OrderStateMachine` quantity-only replace, missing GTT/OCO/AMO states, and `BracketOrder` partial-fill rejection | high | open (2026-12-30) | [0008](../plans/0008-unified-oms-lifecycle-margin-settlement-and-repository-api.md) (root `0037`) |
+| [0033](0033-margin-collateral-settlement-dedup-and-shared-repositories.md) | Missing SPAN/collateral/MTF accounting, broken legacy `settle_trades`, unsigned short valuation, and `&mut self` repositories | high | open (2026-12-30) | [0008](../plans/0008-unified-oms-lifecycle-margin-settlement-and-repository-api.md) (root `0037`) |
 
 ## Closed Gaps
 

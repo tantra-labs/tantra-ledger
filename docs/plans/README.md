@@ -18,7 +18,7 @@ every remaining roadmap item is now a numbered gap under
 
 | # | Title | Target Scope | Status |
 |---|-------|--------------|------|
-| *(none)* | — | — | — |
+| [0008](0008-unified-oms-lifecycle-margin-settlement-and-repository-api.md) | Unified OMS Lifecycle (Modify/GTT/OCO/Bracket), Margin & Settlement Accounting, and Shared Repository API | `tantra-ledger` (`oms`, `portfolio`, `journal`, `sizing`, `repository`) | Proposed (2026-12-30; root plan `0037`) |
 
 ## Implemented Plans
 
