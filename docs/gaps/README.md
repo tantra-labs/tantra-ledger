@@ -17,6 +17,7 @@ the remaining future work is enumerated below.
 | [0028](0028-non-india-statutory-fee-schedules.md) | Non-India statutory fee schedules (US, UK, JP) not implemented | medium | open | consumer: `tantra-runtime-backtest` (closed gap 0037) |
 | [0030](0030-charge-schedule-and-legacy-tax-removal.md) | Effective-dated `ChargeSchedule`, retire legacy floor-rounded `TaxCalculator` methods, and `Decimal` `pass_rate` | medium | open (2026-12-26) | root [0027](../../../docs/plans/0027-backlog-burn-down.md) §4 |
 | [0031](0031-capital-gains-grandfathering-and-tax.md) | Capital gains: pre-2018 grandfathering and tax-liability estimates not modelled; `AccountState`'s `> 365` days long-term rule is wrong around leap years | medium | open (2026-12-30) | root [0036](../../../docs/plans/0036-portfolio-fees-and-fy-capital-gains.md) |
+| [0034](0034-dip-deployment-allocator-and-dated-fifo-lot-import.md) | Calendar-only equal-weight allocator lacks drawdown/dip `CapitalDeploymentPolicy`, dry-powder reserve, and dated FIFO tax-lot import | high | open (2027-01-01) | root [0038](../../../docs/plans/0038-research-workbench-dynamic-ui-and-broker-bridge.md) |
 
 ## Closed Gaps
 
